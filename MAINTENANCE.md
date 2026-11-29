@@ -147,6 +147,8 @@ python -m unittest discover -s .github/scripts -p 'test_*.py'   # 89 用例
 | C8 | dircleaner 当前版本缺 CSP（4 个缺 CSP 文件里唯一非历史归档） | `projects/dircleaner/code/A1_II_Φ9/deepseek_html_20261115_phi9.html:63` |
 | C9 | 测试版产品文件的「返回版本索引」`../` 与正式版语义不同（指到 `test/` 而非版本目录） | persona `…_Test1_CN.html:1282` |
 | C10 | `smoke_test` 单次约 530 秒（186 文件 × 约 2.8 秒），是 CI 最大耗时项 | — |
+| C11 | `404.html` 的兜底链接硬编码 `/devkit/projects/`，未用同一文件里的 `BASE` 常量拼接 | `404.html:82,99-100` |
+| C12 | `projects/<项目>/test/index.html` 的面包屑「项目」一级指向镜像树 `../../../test/<项目>/`，与 `test/<项目>/index.html` 的 `../` 形成绕行；链接有效但层级语义不直观 | `projects/devkit/test/index.html:155`、`test/devkit/index.html:154` |
 
 ### 审计确认「无问题」的项
 
@@ -199,7 +201,7 @@ python -m unittest discover -s .github/scripts -p 'test_*.py'   # 89 用例
 
 ### 低
 
-- [ ] C1–C10 按需处理（详见上表）
+- [ ] C1–C12 按需处理（详见上表）
 
 ---
 
