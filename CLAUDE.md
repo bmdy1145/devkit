@@ -55,6 +55,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 仓库形态
 
+- **开工前先读根目录 `MAINTENANCE.md`**：它记录仓库当前状态、历次审计结论与待办。**任何改动都必须同步更新它**（改了规则改「仓库全貌 / 守卫」，修了问题标 ✅，发现新问题追加到待办）。
 - 外层会话工作区 `D:\dai\ccworks\htmls` 与 git 仓库 `.repo-git\` 是两层：git 操作只发生在仓库内；外层的 `cases/`、`videos/`、`tools/`、`releases/` 等不属于仓库。在仓库内打开的会话以仓库根为工作目录，无需 `.repo-git` 前缀。
 - 外层 `.claude/skills/devkit-spec/` 是技能的仓库外副本（非符号链接），可独立更新使其立即生效；不要把两份副本混淆，改了要同步。
 - 可能有多个会话并行操作同一仓库：**绝不**往 `.repo-git\` 主工作树里复制或覆盖文件，所有改动在独立 worktree（`git worktree add`）内完成，主工作树可能带着他人的未提交改动。
