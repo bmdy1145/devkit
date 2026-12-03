@@ -323,7 +323,8 @@ PR #102 已于 2026-12-03 合并为 `6391979`，合并后 `release-on-main` 正�
 
 | 项 | 现象 | 已核实 | 处置 |
 |---|---|---|---|
-| `pr-labeler.yml` 的 `startup_failure` | PR #102 的三个提交（`6dac488`、`3a3b8d8`、`d702ee1`）上，`pull_request_target` 的「PR 自动打标签」报 `startup_failure`（0 个 job）。该 workflow 文件逐字节未改动，本地 YAML 合法，`label_pr.py` 可运行；同一提交的其余 4 个 workflow 全部 success。历史上 30 次运行 28 次 success，失败仅出现于这三个提交，合并后 push 事件未复现。 | 已排查：workflow active；`main-protection` 规则集无 required_status_checks，该检查不影响合并；`pr-labeler` 不挂在 commit checks 上。 | 非本次改动引入；不影响 PR 合并（非必需检查）。若持续出现，建议在仓库 Settings → Actions 重新保存该 workflow 或联系 GitHub 支持。 |
+| `pull_request_target` 工作流 `startup_failure` | 凡是 `pull_request_target` 触发的两个工作流（「PR 自动打标签」`pr-labeler.yml`、「清理已合并分支」`cleanup-merged-branches.yml`）自 2026-12-03 12:44 起全部报 `startup_failure`（0 个 job）；同一提交上 `pull_request` / `push` 触发的 workflow 全部 success。两个 workflow 文件自 2026-11-21 / 2026-10-24 起未改动，工作流状态均为 active。 | 已排除「本次改动」「YAML 语法」「脚本可运行」：两者本地 YAML 合法、脚本可执行；`main-protection` 规则集无 required_status_checks，不影响合并。API 令牌无 `actions:write`，无法读取仓库 Actions 策略、也无法 rerun。判定为 **GitHub 平台侧/仓库 Actions 策略问题**，非代码缺陷。 | 需仓库主在网页端处理：Settings → Actions → General 检查「Fork pull request workflows」与 Workflow permissions；或在 Actions 页面把这两个 workflow 禁用再启用。若仍复现，联系 GitHub 支持。 |
+| `build-implementations` 的耗时构成 | 合并提交 `6391979` 触发的「构建多语言实现」整轮耗时约 18 分钟属正常（Rust/Go/C++/C#/Python/TypeScript × core/full × 4 项目全量编译），「上传构建产物」与「创建 Release」排在最后。 | 核对过各 step 时间戳：前 19 步全部 success，无卡死。 | 无需处理；仅提醒「自动发布」成功不代表多语言 EXE 已发布，两者是独立工作流。 |
 
 ## 六、维护约定
 
