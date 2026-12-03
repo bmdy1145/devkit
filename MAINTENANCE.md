@@ -304,6 +304,12 @@ python -m unittest discover -s .github/scripts -p 'test_*.py'   # 89 用例
 | `test_selftest_runner` | 5/5 通过 |
 | 反向对照 | 单引号死链、双引号版本号、Ψ 循环层、项数篡改、严格模式、主循环容错、API 三态 —— 7 项全部符合预期 |
 
+## 五之二、已知环境问题（非代码缺陷）
+
+| 项 | 现象 | 已核实 | 处置 |
+|---|---|---|---|
+| `pr-labeler.yml` 的 `startup_failure` | PR #102 的两个提交（`6dac488`、`3a3b8d8`）上，`pull_request_target` 的「PR 自动打标签」报 `startup_failure`（0 个 job）。该 workflow 文件逐字节未改动，本地 YAML 合法，`label_pr.py` 可运行；同一提交的其余 4 个 workflow 全部 success。历史上 30 次运行 28 次 success，失败仅出现于这两个提交。 | 已排查：workflow active；`main-protection` 规则集无 required_status_checks，该检查不影响合并；`pr-labeler` 不挂在 commit checks 上。 | 非本次改动引入；不影响 PR 合并（非必需检查）。若持续出现，建议在仓库 Settings → Actions 重新保存该 workflow 或联系 GitHub 支持。 |
+
 ## 六、维护约定
 
 **每次改动都必须更新本文件**，具体：
