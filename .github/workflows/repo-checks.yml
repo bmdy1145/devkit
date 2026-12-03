@@ -79,11 +79,14 @@ jobs:
     steps:
       - name: 检出代码
         uses: actions/checkout@v7
-      - name: 运行单元测试
-        run: |
-          python3 .github/scripts/test_release_planning.py
-          python3 .github/scripts/test_devkit_logic_helpers.py
-          python3 .github/scripts/test_test_version_system.py
+      # 三个单测各自独立成 step：此前串在一个 run 里，第一个失败后
+      # 后两个不执行，会掩盖它们的问题。
+      - name: 发布逻辑单测
+        run: python3 .github/scripts/test_release_planning.py
+      - name: DevKit 辅助函数单测
+        run: python3 .github/scripts/test_devkit_logic_helpers.py
+      - name: 测试版体系单测
+        run: python3 .github/scripts/test_test_version_system.py
 
   persona-logic:
     name: 人设逻辑单测
@@ -108,8 +111,27 @@ jobs:
         uses: actions/checkout@v7
       # 用真实浏览器加载产品文件的临时副本，经 #selftest 挂载的测试缝
       # 断言提示词拼装、版本解析、设置归一化与关键交互。
+      #
+      # 当前主线 A1_VI_Φ1 没有测试缝，脚本会打印「[跳过]」并返回 0。
+      # 为了让这种「假绿」在 CI 上一眼可见，这里把 output 落盘再判断：
+      # 若出现跳过标记，job 摘要与日志都会显式写出「已跳过，未执行断言」。
       - name: 运行 DevKit 行为单测
-        run: python3 .github/scripts/devkit_logic_test.py
+        id: devkit_logic
+        run: |
+          set -o pipefail
+          python3 .github/scripts/devkit_logic_test.py 2>&1 | tee /tmp/devkit_logic.log
+      - name: 标注跳过状态
+        if: always()
+        run: |
+          if grep -q 'DevKit 行为单测已跳过' /tmp/devkit_logic.log 2>/dev/null; then
+            echo "::warning title=DevKit 行为单测已跳过::目标主线没有 #selftest 测试缝，本次未执行任何断言（不是通过）。"
+            {
+              echo "### DevKit 行为单测：已跳过"
+              echo ""
+              echo "目标文件没有 \`#selftest\` 测试缝，本次**未执行任何断言**。"
+              echo "若要让它真正生效：给主线挂测试缝，或设 \`DEVKIT_TEST_STRICT=1\` 让跳过直接失败。"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
 
   test-version-guard:
     name: 测试版结构校验

@@ -70,11 +70,16 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 
-DEFAULT_TARGET = ROOT / "projects" / "persona" / "code" / "A1_II_Φ15" / "deepseek_A1_II_Φ15_CN.html"
+# 目标文件自动定位到「当前最新主干」的默认款，不再写死版本号。
+# 主线升级后测试自动跟随；需要指定特定版本时用 PERSONA_TEST_TARGET。
+# 反向对照仍走同一环境变量：拿修复前的版本跑一遍，确认本脚本会红。
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import latest_target  # noqa: E402
 
-# 允许指向别的版本文件，主要用途是「反向对照」：拿修复前的版本跑一遍，确认本脚本
-# 会红。若哪天改完仍然绿，说明断言本身失效了。
-TARGET = Path(os.environ.get("PERSONA_TEST_TARGET") or DEFAULT_TARGET)
+DEFAULT_TARGET = latest_target.default_product("persona")
+TARGET = Path(os.environ.get("PERSONA_TEST_TARGET") or DEFAULT_TARGET) if (
+    os.environ.get("PERSONA_TEST_TARGET") or DEFAULT_TARGET
+) else Path("__missing__")
 
 SUBPROCESS_TIMEOUT_SECONDS = 120
 GATE_TIMEOUT_SECONDS = 90

@@ -96,8 +96,18 @@
 <div class="wrap">
     <h1>页面已迁移</h1>
     <p>这个地址对应的内容已经搬到项目目录下。若浏览器没有自动跳转，请手动前往：</p>
-    <p><a href="/devkit/projects/">→ 全部项目</a></p>
-    <p><a href="/devkit/projects/devkit/">→ DevKit 项目首页</a></p>
+    <p><a id="toProjects" href="/devkit/projects/">→ 全部项目</a></p>
+    <p><a id="toDevkit" href="/devkit/projects/devkit/">→ DevKit 项目首页</a></p>
+    <script>
+        // 兜底链接与上方重定向共用同一个 BASE 常量，避免仓库改名时漏改一处。
+        (function () {
+            var BASE = '/devkit';
+            var a = document.getElementById('toProjects');
+            var b = document.getElementById('toDevkit');
+            if (a) a.href = BASE + '/projects/';
+            if (b) b.href = BASE + '/projects/devkit/';
+        })();
+    </script>
     <p>旧地址形如 <code>/devkit/code/A1_V_Φ8/…</code>，新地址是 <code>/devkit/projects/devkit/code/A1_V_Φ8/…</code>。</p>
 </div>
 </body>

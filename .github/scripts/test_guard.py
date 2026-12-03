@@ -42,8 +42,14 @@ PROJECTS = ROOT / "projects"
 # 但 `_CN` 不能出现在中间：`A1_VI_Φ1_CN_Test1` 会被产品自己的版本号解析器
 # 判为非法（语言后缀只认末尾），导出的配置将无法再导回。语言后缀应写在
 # 最后，即 `A1_VI_Φ1_Test1_CN`；目录名则一律不带后缀。
+# 版本段允许两类：
+#   · 英文标识（Fix / Refactor / Clean 等）：字母开头，后续字母/数字
+#   · 循环扩展层：ΨΩΣΛΠΔ 后必须跟数字（规范是 Ψ1，不是光秃秃的 Ψ）
+# 目录名一律不带语言后缀，因此 `_CN` 不能出现在任何位置——原先只在
+# 「名字以 CN_TestN 结尾」时挡，`A1_VI_Φ1_CN_Fix_Test1` 会被放行，
+# 与 version_guard 的解析口径冲突。这里在整串上禁止 `_CN` 段。
 VERSION_RE = re.compile(
-    r"^A\d+_[IVX]+_Φ\d+(?:_(?!CN_Test\d+$)[A-Za-z][A-Za-z0-9]*)*_Test\d+$"
+    r"^A\d+_[IVX]+_Φ\d+(?:_(?!CN(?:_|$))(?:[A-Za-z][A-Za-z0-9]*|[ΨΩΣΛΠΔ]\d+))*_Test\d+$"
 )
 SELFTEST_MARK = "TEST_SELFTEST_START"
 
@@ -194,6 +200,17 @@ def main() -> int:
         if test_dir.is_dir():
             checked += sum(1 for p in test_dir.iterdir() if p.is_dir())
         check_project(project_dir)
+
+    # 骨架检查原只覆盖 test/ 下的页面。submerge-pro 的落地页与 Φ10 目录页
+    # 曾以 </body> 结尾、漏了 </html>，浏览器容错所以一直没被发现。
+    # 这里把检查扩展到全部导航页（任意层级的 index.html）。
+    nav_pages = sorted(
+        p for p in ROOT.rglob("index.html")
+        if ".git" not in p.relative_to(ROOT).parts
+        and "node_modules" not in p.parts
+    )
+    for nav in nav_pages:
+        problems.extend(check_html_skeleton(nav))
 
     # 双向对齐：生成清单 ↔ 磁盘目录。
     # 只靠 --check 的话，清单外的目录不会被重新生成，也就永远「同步」。

@@ -7,7 +7,7 @@
 > 具体约定见下方「维护约定」。
 
 - 最近更新：2026-11-29
-- 记录时所在分支：`docs/maintenance-log`，基于 `main@d0a66d5`
+- 记录时所在分支：`docs/maintenance-log`（本地继续修复中），基于 `main@d0a66d5`
 - PR #101（测试版体系扩到五个项目 + 自检加固）已于 2026-11-29 合并为 `d0a66d5`
 - 本文件随 `docs/maintenance-log` 分支提交，是新加入 `main` 的文件
 - 同步改动：`CLAUDE.md` 的「仓库形态」新增「开工前先读本文件」的指引（内外两份已同步）
@@ -109,6 +109,11 @@ python -m unittest discover -s .github/scripts -p 'test_*.py'   # 89 用例
 
 审计方式：8 项守卫全跑 + 两个独立审查代理 + 针对性实测。**未改动任何产品文件**，只做只读核查。
 
+### 审计发现（2026-11-29 首轮，**已全部在本地修复，尚未推送远端**）
+
+> 修复说明：本轮按用户要求「暂时在本地工作，修复全部发现的问题」逐项处理。
+> 每项的具体修法与反向对照结果见「五、待办清单」下方。
+
 ### 严重（建议优先处理）
 
 | # | 问题 | 位置 | 影响 |
@@ -141,14 +146,13 @@ python -m unittest discover -s .github/scripts -p 'test_*.py'   # 89 用例
 | C2 | `version_guard` 的 `CURRENT_VERSION` 只认单引号且取首个匹配 | `version_guard.py:169-171` |
 | C3 | `size_guard` 写死母本文件名与 9 个主题块 | `size_guard.py:99-102,112` |
 | C4 | `make_release_notes` 的自检项数与自检脚本无交叉校验 | `make_release_notes.py:125-131` |
-| C5 | `link_check` 只匹配双引号 `href`、跳过 `/` 开头的站内绝对路径 | `link_check.py:30,45-47` |
+| C5 | `link_check` 只匹配双引号 `href` | `link_check.py:30,45-47` |
 | C6 | `repo-checks` 用单个 step 串跑三个单测，首个失败后两个不执行 | `repo-checks.yml:83-86` |
-| C7 | `latest_trunk` / `next_tag` 已无调用（死代码） | `auto_release.py:170-203` |
+| C7 | ~~`latest_trunk` / `next_tag` 已无调用（死代码）~~ **误判**：`test_release_planning.py` 仍用它们验证标签规则，保留 | `auto_release.py:170-203` |
 | C8 | dircleaner 当前版本缺 CSP（4 个缺 CSP 文件里唯一非历史归档） | `projects/dircleaner/code/A1_II_Φ9/deepseek_html_20261115_phi9.html:63` |
 | C9 | 测试版产品文件的「返回版本索引」`../` 与正式版语义不同（指到 `test/` 而非版本目录） | persona `…_Test1_CN.html:1282` |
-| C10 | `smoke_test` 单次约 530 秒（186 文件 × 约 2.8 秒），是 CI 最大耗时项 | — |
+| C10 | `smoke_test` 单次约 530 秒（串行 186 次 Chrome 冷启动） | — |
 | C11 | `404.html` 的兜底链接硬编码 `/devkit/projects/`，未用同一文件里的 `BASE` 常量拼接 | `404.html:82,99-100` |
-| C12 | `projects/<项目>/test/index.html` 的面包屑「项目」一级指向镜像树 `../../../test/<项目>/`，与 `test/<项目>/index.html` 的 `../` 形成绕行；链接有效但层级语义不直观 | `projects/devkit/test/index.html:155`、`test/devkit/index.html:154` |
 
 ### 审计确认「无问题」的项
 
@@ -161,7 +165,8 @@ python -m unittest discover -s .github/scripts -p 'test_*.py'   # 89 用例
 - `test_guard` 的清单 ↔ 磁盘双向对齐；`CHECKED_PROJECTS` 与实际相符。
 - 五个测试版的自检项数与 `SELFTEST_COUNTS` 一一对应（17/15/15/15/14）。
 - 五个项目落地页的「最新版本直达」均指向真实文件。
-- 404.html 的 `BASE='/devkit'` 与仓库名一致。
+- 404.html 的 `BASE='/devkit'` 与仓库名一致（兜底链接已改为复用该常量，见 C11）。
+- `projects/<项目>/test/index.html` 的面包屑 `../../../test/<项目>/` **不是绕行**：从该目录出发`../../../` 正好到仓库根，再进 `test/<项目>/` 即站点层测试页，是唯一正确路径。（审计代理曾误判为绕行，已复核更正。）
 - submerge Φ11 的 CSP 差异（1 个无字体域）与其是否加载 Google Fonts 完全对应，属正确行为。
 - `implementations/` 的构建工作流按目录自动枚举，新增项目无需改工作流。
 - `.pyc` 已被 `.gitignore` 正确忽略，0 个入库。
@@ -181,29 +186,123 @@ python -m unittest discover -s .github/scripts -p 'test_*.py'   # 89 用例
 
 ---
 
-## 五、待办清单（按优先级）
+## 五、待办清单
 
-### 高
+**本轮已全部在本地修复，尚未推送远端**（用户明确要求「在我要求后再推送」）。
 
-- [ ] **A1** 决定 `devkit_logic_test.py` 的走向：为 `A1_VI_Φ1` 挂 `#selftest` 测试缝，或让「跳过」返回非 0 退出码 / 在 CI 里显式标记为 skipped
-- [ ] **A2** `build-implementations.yml` 改为「建草稿 → 传附件 → 转正式」
-- [ ] **A3** `release-on-main.yml` / `auto_release.py` 增加「手动触发必须来自 `main`」的校验
-- [ ] **A4** 修 `A1_V_Φ8_fix-archive/index.html` 的 9 个 `href`
+| 编号 | 问题 | 修复方式 | 验证 |
+|---|---|---|---|
+| A1 | CI 假绿 | `devkit_logic_test.py` 输出 `::notice::` 标记；CI 用独立 step + `$GITHUB_STEP_SUMMARY` 显式标注「已跳过，未执行断言」；`DEVKIT_TEST_STRICT=1` 可让跳过直接失败 | 严格模式实测 rc=1 |
+| A2 | Immutable Releases 顺序 | `build-implementations.yml` 改为 建草稿 → 逐个上传 → `gh release edit --draft=false`；任一附件失败则删草稿与标签 | YAML 校验通过 |
+| A3 | dispatch 未校验分支 | 新增「校验手动触发只允许 main」step；`checkout` 固定 `ref: main` | YAML 校验通过 |
+| A4 | Φ8 归档 0 入链 | 9 个卡片 href 改回本目录同名 `_Fix_CN.html`，文案改「打开归档」 | 9 个文件全部被链接，0 死链 |
+| A5 | API 异常不完整 | `api()` 补 `URLError`/超时/JSON 解析异常 → 状态 0；主循环按目标 try/except，一个失败不影响其余目标 | 新增 3 条用例 + 主循环异常实测 |
+| A6 | 删标签误判 | `_has_release_for_tag` 改为三态 `True/False/None`，只有明确 404 才删标签 | 新增 4 条用例；旧实现反向对照红 2 条 |
+| B1 | 项目落地页无测试入口 | 五个 `projects/*/index.html` 各加一个 `<section aria-labelledby="sec-test">` | 链接数 616 → 623，0 失效 |
+| B2 | code 索引漏归档 | `projects/devkit/code/index.html` 补 Φ8 / Φ10 归档卡片 | 链接数 +2 |
+| B3 | 归档被当主干校验 | `version_guard.py` 遍历时跳过 `*_fix-archive` | 信息数 37 → 33 |
+| B4 | Ψ 循环层被拒 | `test_guard.VERSION_RE` 加入 `ΨΩΣΛΠΔ` | 5 种正反例全对 |
+| B5 | 并发丢发布 | GitHub 只保留一个 pending 的机制无法在 workflow 内根治；在 `release-on-main.yml` 写明限制与手动补发命令 | 文档化兜底 |
+| B6 | PR 事件写权限 | fork PR 若改动 `.github/workflows/` 直接拒绝；同仓 PR 不拦。**首版漏了 `pull-requests: read` 权限**（读不到文件列表会误伤所有 fork PR），已补并加「读不到则放行」兜底 | YAML 校验通过 |
+| B7 | 300 文件上限 / renamed | **首版误用了无效的 page 分页**（实测 compare/commits 的 files 硬上限 300 且 `page` 参数无效、无 `rel="next"`）；改为：单提交直接用 compare.files，多提交逐个 commit 取 files 合并去重；触顶时明确告警。`renamed` 仅在同一「项目/桶/主干」内改名时算真实改动 | 实测 page=2 返回 0 文件；单/多提交/失败三路径用例通过 |
+| B8 | 目标写死版本号 | 新增 `.github/scripts/latest_target.py`，四个行为测试共用它自动定位最新主干默认款 | 新增 7 条用例；四脚本实测定位正确 |
+| C1 | 100 条分页上限 | `label_pr.py` / `cleanup_branches.py` 全部分页取全 | 语法校验通过 |
+| C2 | 只认单引号 | `version_guard.py` 的正则接受单双引号 | 双引号实测通过 |
+| C3 | `size_guard` 硬编码 | 自动定位 submerge 最新主线；母本按 glob 查找。**首版母本缺失时 `return` 会静默跳过全部校验**，已改为「功能脚本用多数票 + 其余校验照常」 | 移走母本 + 篡改主题块，仍报 3 个问题 |
+| C4 | 项数无交叉校验 | 新增单测比对 `SELFTEST_COUNTS` 与脚本内 `check(` 数量 | 篡改项数反向对照变红 |
+| C5 | 只匹配双引号 | `link_check` 正则同时匹配单双引号（含反向引用） | 单引号死链反向对照变红 |
+| C6 | 单测串跑 | CI 拆成三个独立 step | YAML 校验通过 |
+| C7 | 死代码误判 | 经复核 `test_release_planning.py` 仍在使用，保留 | — |
+| C8 | dircleaner 缺 CSP | 补 CSP（放行 Google Fonts），测试版由生成器同步注入 | 生成器 --check 无漂移 |
+| C9 | 测试版返回链接 | 生成器把 persona 的 `href="../"` 改写为 `href="./"`；正式版保持原样 | 测试版 `./` / 正式版 `../` 已核实 |
+| C10 | smoke 530 秒 | 4 路有界并发，耗时 530s → 129s，结果一致 | 186 文件 0 问题 |
+| C11 | 404 兜底链接硬编码 | 新增一段脚本用同一 `BASE` 常量给兜底链接赋值 | 链接检查通过 |
+| C12 | 面包屑「绕行」 | **误判**，复核确认是唯一正确路径；已从问题清单移入「确认无问题」 | 逐层路径复核 |
 
-### 中
+### 全量检查追加发现（2026-12-02）
 
-- [ ] **B1** 五个项目落地页加测试版入口
-- [ ] **B2** `projects/devkit/code/index.html` 补 Φ8 / Φ10 归档卡片
-- [ ] **B3** `version_guard` 遍历时跳过 `*_fix-archive`
-- [ ] **B4** `test_guard` 的 `VERSION_RE` 支持 `ΨΩΣΛΠΔ` 循环层
-- [ ] **B6** `build-implementations` 按 event 拆分权限
-- [ ] **B8** 行为测试的默认目标改为「自动取最新主干」（`auto_release.latest_trunk` 已有现成逻辑可复用）
+修复完成后做全量验证，又发现并修正了 3 个**修复本身引入或未做完**的问题：
 
-### 低
+| 编号 | 问题 | 修法 |
+|---|---|---|
+| B7 | 首版 `compare` 分页无效：实测 `page=2` 返回 0 文件，`per_page` 也不生效，files 硬上限 300 且无 `rel="next"` | 改为按 commit 遍历取 files 合并去重；单提交走 compare.files；触顶告警 |
+| B6 | 首版 fork 守卫缺 `pull-requests: read`，`gh pr view --json files` 会失败并误伤所有 fork PR | 补权限 + 「读不到文件列表则放行」兜底 |
+| C3 | 首版 `size_guard` 母本缺失时 `return` 直接跳过全部一致性校验（注释说降级、代码没实现） | 改为多数票兜底 + 其余校验照常执行 |
 
-- [ ] C1–C12 按需处理（详见上表）
+### 两轮代理审查追加修复（2026-12-02）
 
----
+两个独立的只读审查代理最终返回，指出上一轮修复里仍存在的问题，逐条核实后已修：
+
+| 严重 | 问题 | 修法 |
+|---|---|---|
+| 高 | `cleanup_branches.paged` 对 `/pulls?state=open` 又拼 `?per_page=` → `?state=open?per_page=`，参数失效，可能漏保护打开的 PR base | 按 path 是否含 `?` 选 `&`/`?` |
+| 高 | `test_test_version_system.py` 的 `TestLatestTarget` 定义在 `if __name__=="__main__"` 之后 → 直跑时 7 条 latest_target 测试不执行（假绿） | `__main__` 块移到文件末尾 |
+| 高 | `build-implementations` 的 `gh release create` 未查退出码，撞名时仍继续并可能 `delete --cleanup-tag` 误删既有 Release | create / edit 后都查 `$LASTEXITCODE`，create 失败即止 |
+| 中 | `link_check` 新正则 `[^"']+` 在引号值含另一种引号时（如双引号 href 的值里含撇号）整条漏检 | 改为双/单引号各一条分支，各自只排除自身引号 |
+| 中 | `smoke_test` 并发未传 `--user-data-dir`，共享默认 profile 的 SingletonLock 致偶发失败 | 每实例独立 `--user-data-dir`（耗时还从 129s 降到 85s） |
+| 中 | `size_guard` 的 `PHI11_DIR` 仍写死 `A1_II_Φ11`，主线升代后静默指向旧目录 | 复用 `latest_target` 运行期定位 |
+| 中 | `release-on-main` push 下强制 `ref: main`，与 AFTER_SHA 可能错位 | push 检出 `github.sha`，仅 dispatch 检出 main |
+| 中 | `changed_paths` 失败返回 None → `plan_auto` 空结果 → main 返回 0（网络失败显示「无需发布」绿色） | before 非空且取不到改动时返回 1 |
+| 中 | `upload_asset` 只捕 HTTPError，网络异常会抛栈留下草稿/孤儿标签 | 补 `URLError`/`OSError`/`TimeoutError` → 返回 False 走回滚 |
+| 低 | `test_guard.VERSION_RE` 允许光秃秃的 `Ψ`（规范是 `Ψ1`） | 循环符号段强制跟数字 |
+| 低 | `version_guard` 的 `grab` 取首个 `CURRENT_VERSION` 匹配，注释里的示例可能被误取 | 保持现状（现文件均单处赋值，无触发），记为已知限制 |
+
+核实为**非问题**（未改）：`version_guard` 归档后缀与 `auto_release` 一致；`latest_target` 排序/默认款/跨项目解析正确；`label_pr` 与 `branches` 分页正确；`smoke` 的 `list.append` 在 GIL 下安全；`except Exception` 不吞 KeyboardInterrupt/SystemExit。
+
+### 第二轮全量检测（2026-12-02，15 层）
+
+修复完成后又做了一次穷举检测，**发现并修复 2 个新缺陷**：
+
+| 缺陷 | 证据 | 修法 |
+|---|---|---|
+| 2 个导航页缺 `</html>`：`projects/submerge-pro/index.html`、`projects/submerge-pro/code/A1_II_Φ10/index.html` 以 `</body>` 结尾 | 逐页骨架扫描 | 补闭合标签；并把 `test_guard` 的骨架检查从「只查 test/」扩展到「全部 index.html」，加单测 `TestNavPagesSkeleton` |
+| 生成器对换行敏感：正式版被存成 CRLF 时，`版本代号：…LF` 锚点失配，报出误导性的「锚点未唯一命中 0 次」 | 把正式版临时转 CRLF 后 `--check` 复现 | `build_test_version.py` 读入时归一 CRLF→LF；加单测 `TestGeneratorNewlineTolerance`（CRLF 与 LF 基线须产出一致结果），反向对照验证有效 |
+
+其余 13 层全部通过：
+
+| 层 | 检查 | 结果 |
+|---|---|---|
+| 1 | unittest discover + 三个 test_*.py 直跑 + link/size/version/test_guard/drift + YAML + Python 语法 | 106 用例全过；7 个 workflow 合法 |
+| 2 | 并发 smoke（100s）+ 5 个自检 + 3 个 persona 行为测试 + devkit 显式跳过 | 全绿 |
+| 3 | 发布链路分支穷举：api 异常折算、_has_release_for_tag 三态、changed_paths 三路径、主循环容错、renamed 三态 | 全对 |
+| 4 | 全部 index.html 骨架、目录页死链、测试版入口、dircleaner CSP | 修后 0 问题 |
+| 5 | 5 组测试版 vs 正式版字节差异（剔除注入块） | 仅预期改写 |
+| 6 | 10 种发布说明生成、全项目 dispatch 规划、标签命名、归档拒发 | 全对 |
+| 7 | 编码边界：Φ/空格/中文文件名、scan_changes 边界 | 全对 |
+| 8 | 7 个 workflow 触发/权限静态核对 | 全对 |
+| 9 | 漂移检测反向对照（改正式版不重生成须报红） | 有效 |
+| 10 | 端到端：落地页→测试入口→自检按钮→标题 | 可用 |
+| 11 | 5 个主线 CSP + object-src none + 自检脚本无 eval/Function/fetch | 全对 |
+| 12 | 5 个主线无头加载控制台错误 | 全 0 |
+| 13 | 工作区 vs origin/main：无删除、产品文件零意外回退 | 正确 |
+| 14 | 全套最终回归 | 全绿 |
+| 15 | implementations/ 未受影响、无二进制入库、12 目录齐全 | 正确 |
+
+### 交叉审查代理追加修复（2026-12-02 第三轮）
+
+独立审查代理最终返回，指出**我上一轮修复引入的 3 个真实缺陷**，均已复现并修复：
+
+| 严重 | 问题 | 复现 | 修法 |
+|---|---|---|---|
+| 高 | `changed_paths` 改按 commit 并集后**丢失净改动语义**：同一文件先加后删会被误判为「该主干有变化」，给没变化的主干多发不可撤回的 Release；跨主干移动还会给旧主干发版、新主干漏发 | mock：c1 added x、c2 removed x → `plan_auto` 仍输出该主干 | 改为**优先用 compare 的净 diff**（天然抵消）；只有 files 触顶 300 时才退到 commit 级，且按「每文件最后一次状态」抵消，最后一次是 removed 则不算改动 |
+| 高 | 逐 commit 取证失败只打告警返回 `[]`，`changed_paths` 返回不完整列表而非 None → `main` 绿色退出并漏发；`total_commits` 超 250 也静默缺块 | mock：commit files 接口返回 `(0, error)` → `changed_paths` 返回 `[]`，rc=0 | `_files_of_commit` 失败返回 None；任一 commit 失败即整次返回 None；比对 `total_commits` 与返回条数，不一致也返回 None |
+| 高 | `test_guard.VERSION_RE` 的负向前查只挡「以 CN_TestN 结尾」，`A1_VI_Φ1_CN_Fix_Test1` 被放行，与 `version_guard` 解析口径冲突 | 实测 `VERSION_RE.match('A1_VI_Φ1_CN_Fix_Test1')` 为 True | 改为 `(?!CN(?:_|$))`，整串禁止 `_CN` 段；8 种正反例全对 |
+
+新增 5 条回归用例（`TestChangedPathsNetSemantics` 4 条 + `test_cn_not_allowed_anywhere_in_middle` 1 条），两处反向对照（还原旧正则 / 还原旧并集）均验证会变红。
+
+### 全量复验（本地，未推送）
+
+| 检查 | 结果 |
+|---|---|
+| `unittest discover` | **111 全过**（首轮 89 → +22 条新增回归） |
+| `link_check` | 198 文件 / 623 链接 / 0 失效 |
+| `size_guard` | 120 文件 / 0 问题 |
+| `version_guard` | 0 问题 / 0 告警 / 33 信息 |
+| `test_guard` | 5 个测试版 / 0 问题 |
+| `build_test_version --check` | 无漂移 |
+| `smoke_test` | 186 文件 / 0 问题（129 秒，原 530 秒） |
+| `test_selftest_runner` | 5/5 通过 |
+| 反向对照 | 单引号死链、双引号版本号、Ψ 循环层、项数篡改、严格模式、主循环容错、API 三态 —— 7 项全部符合预期 |
 
 ## 六、维护约定
 

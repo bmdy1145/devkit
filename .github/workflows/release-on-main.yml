@@ -52,7 +52,17 @@ on:
 permissions:
   contents: write
 
-# 串行化：两次推送若同时跑，可能算出同一个下一个标签号，互相覆盖
+# 串行化：两次推送若同时跑，可能算出同一个下一个标签号，互相覆盖。
+#
+# 注意 GitHub 的排队语义：同一 group 里**只保留一个 pending**，再来一个新的
+# 会把上一个 pending 取消掉。因此连续三次推送时，中间那次的发布会被静默
+# 跳过；而 auto_release 的 compare 只覆盖「本次事件」的 before...after，
+# 被跳过那次的改动可能永远等不到 Release。
+#
+# 兜底：release-on-main 触发条件里同时监听 push 与 workflow_dispatch。
+# 若发现某次推送的主干没有对应 Release，用下面的命令手动补发：
+#   gh workflow run release-on-main.yml -f project=<项目> -f trunk=<主干>
+# 发布脚本本身是幂等的（同一 tag 已存在会自动加 .N 后缀）。
 concurrency:
   group: auto-release
   cancel-in-progress: false
@@ -62,8 +72,24 @@ jobs:
     name: 建标签并创建 Release
     runs-on: ubuntu-latest
     steps:
+      # 手动触发（workflow_dispatch）可以在任意分支上发起。发布必须只用
+      # main 上的代码：否则会用未合并的脚本与分支 SHA 打标签发版。
+      # push 事件天然发生在 main 上，这一步对它是空操作。
+      - name: 校验手动触发只允许 main
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          if [ "${{ github.ref }}" != "refs/heads/main" ]; then
+            echo "::error::手动发布只允许在 main 上触发，当前为 ${{ github.ref }}。请切换到 main 后重试。"
+            exit 1
+          fi
       - name: 检出代码
         uses: actions/checkout@v7
+        with:
+          # push 事件必须检出本次推送的那个提交（与 AFTER_SHA 一致），
+          # 否则期间 main 又被推进时，检出的脚本/内容会与要打的标签错位。
+          # workflow_dispatch 已被上一步限定在 main，检出其 ref 即可。
+          ref: ${{ github.event_name == 'workflow_dispatch' && 'main' || github.sha }}
       - name: 运行发布
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

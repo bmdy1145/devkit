@@ -32,8 +32,15 @@ on:
         required: false
         type: string
 
+# 发布需要 contents: write。GitHub 的 permissions 不支持按事件条件化，
+# 因此 write 在 PR 事件下同样会被授予——真正的纵深处在于「PR 能否改本
+# 工作流再由它带着 write 令牌跑」。下方第一个 step 会拦住这类 PR：
+# PR 若改动了 .github/workflows/，直接失败，不让带写权限的流程执行。
 permissions:
   contents: write
+  # fork PR 守卫要读 PR 文件列表（gh pr view --json files），需要这个 scope。
+  # 它是只读权限，不影响安全。
+  pull-requests: read
 
 # 与发布工作流分开串行化，避免两次构建同时抢同一个标签号
 concurrency:
@@ -50,6 +57,29 @@ jobs:
     timeout-minutes: 90
 
     steps:
+      # 防提权：来自 fork 的 PR 若改动 .github/workflows/，直接失败。
+      # 同仓 PR 的作者本身已有写权限，提权无意义，因此不拦——否则正常的
+      # 工作流改动 PR 会永远红。
+      - name: fork PR 不得改动工作流文件
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name != github.repository
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          # 读不到文件列表时放行（多为 fork PR 的只读令牌限制），不误伤；
+          # 读得到才判断。发布 step 本身有 `event_name != pull_request` 兜底，
+          # 因此这里放行也不会真的触发带写权限的发布。
+          if ! files=$(gh pr view "$PR_NUMBER" --json files --jq '.files[].path' 2>/dev/null); then
+            echo "::notice::无法读取 PR 文件列表（令牌受限），跳过工作流改动检查。"
+            exit 0
+          fi
+          if echo "$files" | grep -q '^\.github/workflows/'; then
+            echo "::error::来自 fork 的 PR 改动了 .github/workflows/，本工作流带写权限，拒绝执行。"
+            exit 1
+          fi
       - name: 检出代码
         uses: actions/checkout@v7
 
@@ -411,6 +441,7 @@ jobs:
       - name: 计算标签并创建 Release
         if: github.event_name != 'pull_request' && hashFiles('artifacts/*.exe') != ''
         shell: pwsh
+        # 只有这一步需要写权限；PR 事件根本到不了这里（if 已排除）。
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SUFFIX: ${{ inputs.suffix }}
@@ -444,4 +475,30 @@ jobs:
 
           共 4 个项目 × 6 种语言 × 2 个层次 = 48 个附件，按文件名排序即按项目分组。
           "@
-          gh release create $tag artifacts/*.exe --title $tag --notes $body
+          # 必须先建草稿再传附件：仓库开启了 Immutable Releases，正式发布后
+          # 附件不可再改动，直接 `gh release create 文件` 会在上传阶段拿到
+          # HTTP 422，结果是「Release 建出来了，附件 0/N」。
+          # 顺序与 auto_release.py 保持一致：建草稿 → 逐个上传 → 转正式。
+          gh release create $tag --draft --title $tag --notes $body
+          if ($LASTEXITCODE -ne 0) {
+            # 建草稿就失败（例如 SUFFIX 撞上同名标签）：立即止住，绝不进入
+            # 上传/回滚分支——否则回滚会误删既有的同名正式 Release。
+            Write-Host "::error::创建草稿 $tag 失败（gh release create 退出码 $LASTEXITCODE）。"
+            exit 1
+          }
+          $failed = @()
+          Get-ChildItem artifacts -Filter *.exe | ForEach-Object {
+            gh release upload $tag $_.FullName
+            if ($LASTEXITCODE -ne 0) { $failed += $_.Name }
+          }
+          if ($failed.Count -gt 0) {
+            Write-Host "::error::附件上传失败 $($failed.Count) 个：$($failed -join ', ')。已删除草稿与标签，请重跑。"
+            # 只回滚本次新建的草稿（上面 create 成功过），安全。
+            gh release delete $tag --yes --cleanup-tag
+            exit 1
+          }
+          gh release edit $tag --draft=false
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::error::转为正式发布失败（gh release edit 退出码 $LASTEXITCODE），草稿已保留，请手动检查后转为正式。"
+            exit 1
+          }

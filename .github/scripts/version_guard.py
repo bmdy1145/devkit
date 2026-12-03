@@ -167,7 +167,8 @@ def check_trunk(trunk: Path) -> None:
             core_layers[rel] = strip_variant(version)
 
         header = grab(text, r"版本代号：(\S+)")
-        current = grab(text, r"CURRENT_VERSION\s*=\s*'([^']+)'")
+        # 单引号与双引号都认：只认单引号时，改用双引号的产品会被误报「缺少」。
+        current = grab(text, r"""CURRENT_VERSION\s*=\s*['"]([^'"]+)['"]""")
         latest = grab(text, r"当前最新版本：(\S+)")
         for label, value in (
             ("文件头版本代号", header),
@@ -221,7 +222,12 @@ def main() -> int:
             print(f"[告警] 找不到目录：{d}", file=sys.stderr)
             continue
         found_any = True
-        for trunk in sorted(p for p in d.iterdir() if p.is_dir()):
+        # 跳过归档目录：*_fix-archive 是冻结的历史快照，不参与版本号规则
+        # 校验（与 auto_release.py 的 is_trunk_dir 口径一致）。此前把归档
+        # 也当主干校验，归档里任何不合规的老文件都会让守卫误红。
+        for trunk in sorted(
+            p for p in d.iterdir() if p.is_dir() and not p.name.endswith("_fix-archive")
+        ):
             check_trunk(trunk)
     if not found_any:
         print("没有任何可校验的项目目录。", file=sys.stderr)

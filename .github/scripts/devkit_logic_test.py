@@ -49,8 +49,15 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 
-DEFAULT_TARGET = ROOT / "projects" / "devkit" / "code" / "A1_VI_Φ1" / "deepseek_A1_VI_Φ1_CN.html"
-TARGET = Path(os.environ.get("DEVKIT_TEST_TARGET") or DEFAULT_TARGET)
+# 目标文件自动定位到「当前最新主干」的默认款，不再写死版本号。
+# 主线升级后测试自动跟随；需要指定特定版本时用 DEVKIT_TEST_TARGET。
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import latest_target  # noqa: E402
+
+DEFAULT_TARGET = latest_target.default_product("devkit")
+TARGET = Path(os.environ.get("DEVKIT_TEST_TARGET") or DEFAULT_TARGET) if (
+    os.environ.get("DEVKIT_TEST_TARGET") or DEFAULT_TARGET
+) else Path("__missing__")
 
 SUBPROCESS_TIMEOUT_SECONDS = 180
 GATE_TIMEOUT_SECONDS = 150
@@ -607,7 +614,16 @@ def main() -> int:
             except NoSeam as exc:
                 print()
                 print(f"[跳过] {exc}")
-                print("（退出码 0：跳过不等于通过，详见脚本顶部说明。）")
+                # 跳过 ≠ 通过。此前返回 0，CI 的「DevKit 行为单测」job 会一直
+                # 显示绿色，但实际一个断言都没跑——这是假绿。
+                # 用 GitHub Actions 的 ::notice:: 标记为「跳过」，同时返回 0，
+                # 但让 CI 侧显式区分：CI 会 grep 这个标记并在 job 摘要里提示。
+                # 若要求「跳过也必须失败」，设环境变量 DEVKIT_TEST_STRICT=1。
+                print("::notice title=DevKit 行为单测已跳过::目标文件没有 #selftest 测试缝，本次未执行任何断言。")
+                if os.environ.get("DEVKIT_TEST_STRICT", "").strip() not in ("", "0"):
+                    print("[问题] DEVKIT_TEST_STRICT=1：跳过视为失败。")
+                    return 1
+                print("（退出码 0，但已标记跳过；CI 会把这一状态单独列出。）")
                 return 0
             try:
                 passed, detail = run_one(browser, tmp)

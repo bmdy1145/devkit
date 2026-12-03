@@ -48,8 +48,15 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 
-DEFAULT_TARGET = ROOT / "projects" / "persona" / "code" / "A1_II_Φ15" / "deepseek_A1_II_Φ15_CN.html"
-TARGET = Path(os.environ.get("PERSONA_TEST_TARGET") or DEFAULT_TARGET)
+# 目标文件自动定位到「当前最新主干」的默认款，不再写死版本号。
+# 主线升级后测试自动跟随；需要指定特定版本时用 PERSONA_TEST_TARGET。
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import latest_target  # noqa: E402
+
+DEFAULT_TARGET = latest_target.default_product("persona")
+TARGET = Path(os.environ.get("PERSONA_TEST_TARGET") or DEFAULT_TARGET) if (
+    os.environ.get("PERSONA_TEST_TARGET") or DEFAULT_TARGET
+) else Path("__missing__")
 
 SUBPROCESS_TIMEOUT_SECONDS = 180
 GATE_TIMEOUT_SECONDS = 150

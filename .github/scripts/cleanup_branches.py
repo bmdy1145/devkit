@@ -75,17 +75,29 @@ def main() -> int:
         return 1
     default_branch = repo_info.get("default_branch", "main")
 
-    status, branches = api("GET", f"{API}/repos/{repo}/branches?per_page=100", token)
-    if status != 200:
-        print(f"[问题] 读取分支列表失败（HTTP {status}）。")
-        return 1
-    existing = {b["name"] for b in (branches or [])}
+    def paged(path: str, label: str) -> list[dict]:
+        """按 100/页取全列表。此前只取第一页，超过 100 条会漏删/漏保护。"""
+        out: list[dict] = []
+        page = 1
+        MAX_PAGES = 50        # 5000 条上限，防御异常响应
+        # path 可能已带 query（如 /pulls?state=open），此时必须用 & 续接，
+        # 否则会拼成 ?state=open?per_page=100，per_page 失效且可能 422。
+        sep = "&" if "?" in path else "?"
+        while page <= MAX_PAGES:
+            status, chunk = api("GET", f"{API}{path}{sep}per_page=100&page={page}", token)
+            if status != 200 or chunk is None:
+                print(f"[问题] 读取{label}失败（HTTP {status}，第 {page} 页）。")
+                raise SystemExit(1)
+            out.extend(chunk)
+            if len(chunk) < 100:
+                break
+            page += 1
+        else:
+            print(f"[告警] {label}超过 {MAX_PAGES * 100} 条，只取前 {MAX_PAGES * 100} 条。")
+        return out
 
-    status, open_prs = api("GET", f"{API}/repos/{repo}/pulls?state=open&per_page=100", token)
-    if status != 200:
-        print(f"[问题] 读取打开的 PR 失败（HTTP {status}）。")
-        return 1
-    protected = {pr["base"]["ref"] for pr in (open_prs or [])}
+    existing = {b["name"] for b in paged(f"/repos/{repo}/branches", "分支列表")}
+    protected = {pr["base"]["ref"] for pr in paged(f"/repos/{repo}/pulls?state=open", "打开的 PR")}
     protected.add(default_branch)
 
     status, closed_prs = api(

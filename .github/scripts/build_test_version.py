@@ -56,6 +56,9 @@ SCRIPTS = Path(__file__).resolve().parent
 #   about_version_tag    关于弹窗里写死的 `<code>版本</code>`，无则为 None
 #   js_banner            脚本头部横幅的完整文本（`* 项目名 · 副标题（版本号）`），
 #                        `{v}` 由生成器替换；无则为 None
+#   store_link_rel       把产品里「返回版本索引」的 href 从 `../` 改成本目录。
+#                        正式版里 `../` 是主干目录（有索引），但测试版在
+#                        test/<版本>/ 下，`../` 会落到 test/ 总目录，语义变了。
 #   append_history       产品里是否有 devkit 式 VERSION_HISTORY 数组
 #   style_block          注入到自检脚本前的附加样式（仅 devkit 既有产物
 #                        沿用；其余项目由自检脚本自建样式，保持可移植）
@@ -72,6 +75,7 @@ TARGETS = [
         "has_current_version": True,
         "about_version_tag": None,
         "js_banner": None,
+        "store_link_rel": False,
         "append_history": True,
         "style_block": (
             "<style>\n"
@@ -93,6 +97,7 @@ TARGETS = [
         "has_current_version": True,
         "about_version_tag": "<code>{v}</code>",
         "js_banner": "* Writer · 小说编辑器（{v}）",
+        "store_link_rel": False,
         "append_history": False,
         "style_block": "",
     },
@@ -108,6 +113,7 @@ TARGETS = [
         "has_current_version": True,
         "about_version_tag": "<code>{v}</code>",
         "js_banner": "* Persona · 人设编辑器（{v}）",
+        "store_link_rel": True,
         "append_history": False,
         "style_block": "",
     },
@@ -123,6 +129,7 @@ TARGETS = [
         "has_current_version": False,
         "about_version_tag": None,
         "js_banner": None,
+        "store_link_rel": False,
         "append_history": False,
         "style_block": "",
     },
@@ -139,6 +146,7 @@ TARGETS = [
         "has_current_version": False,
         "about_version_tag": None,
         "js_banner": None,
+        "store_link_rel": False,
         "append_history": False,
         "style_block": "",
     },
@@ -165,7 +173,14 @@ def build_one(spec: dict) -> tuple[Path, bytes]:
     if not base.exists():
         die(f"基线文件不存在：{base}")
 
-    src = base.read_text(encoding="utf-8", newline="")
+    # 统一按 LF 处理：正式版若被 Windows 编辑器保存成 CRLF，带 LF 的锚点
+    # （如「版本代号：…LF」）会因 CRLF 匹配失败而报「锚点未唯一命中 0 次」，
+    # 错误信息完全误导。这里先归一，产物也统一以 LF 写出。
+    src = (
+        base.read_text(encoding="utf-8", newline="")
+        .replace("\r\n", "\n")
+        .replace("\r", "\n")
+    )
     base_ver: str = spec["base_version"]
     test_name: str = spec["test_name"]
     test_ver: str = spec["test_version"]
@@ -205,6 +220,20 @@ def build_one(spec: dict) -> tuple[Path, bytes]:
             die(f"脚本横幅锚点未唯一命中（{src.count(old)} 次）：{base}")
         src = src.replace(old, spec["js_banner"].format(v=test_ver), 1)
 
+    # ---- 3d. 「返回版本索引」链接（persona 的 store-note） ----
+    # 正式版里 `../` 是主干目录（有 index.html）；测试版位于
+    # projects/<项目>/test/<版本>/，`../` 会落到 test/ 总目录，语义变了。
+    # 改成 `./`，指向本版本目录自己的 index.html。
+    if spec.get("store_link_rel"):
+        old = '<a class="store-note-link" id="storeNoteLink" href="../" hidden>'
+        if src.count(old) != 1:
+            die(f"store-note 链接锚点未唯一命中（{src.count(old)} 次）：{base}")
+        src = src.replace(
+            old,
+            '<a class="store-note-link" id="storeNoteLink" href="./" hidden>',
+            1,
+        )
+
     # ---- 4. VERSION_HISTORY 追加测试版条目（仅 devkit 式结构） ----
     if spec["append_history"]:
         base_trunk = base_ver[:-3]  # 去掉 _CN
@@ -223,7 +252,7 @@ def build_one(spec: dict) -> tuple[Path, bytes]:
     selftest = SCRIPTS / spec["selftest"]
     if not selftest.exists():
         die(f"自检脚本缺失：{selftest}")
-    js = selftest.read_text(encoding="utf-8", newline="")
+    js = (selftest.read_text(encoding="utf-8", newline="").replace("\r\n", "\n").replace("\r", "\n"))
 
     base_sha = hashlib.sha256(base.read_bytes()).hexdigest()[:12]
     block = (

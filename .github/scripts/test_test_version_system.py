@@ -22,6 +22,8 @@ from __future__ import annotations
 import importlib.util
 import sys
 import unittest
+import pathlib
+import re
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -131,6 +133,18 @@ class TestGuardRules(unittest.TestCase):
         """`_Fix` / `_Clean` 这类英文标识不是测试标记，不能被剥掉。"""
         self.assertEqual(guard.baseline_of("A1_I_Φ6_Test1"), "A1_I_Φ6")
 
+    def test_cn_not_allowed_anywhere_in_middle(self):
+        """目录名一律不带语言后缀：`_CN` 出现在任何位置都必须拒绝。
+
+        回归点：原负向前查只挡「以 CN_TestN 结尾」，
+        `A1_VI_Φ1_CN_Fix_Test1` 会被放行，与 version_guard 解析冲突。
+        """
+        for bad in ("A1_VI_Φ1_CN_Fix_Test1", "A1_VI_Φ1_CN_Test1",
+                    "A1_VI_Φ1_Test1_CN"):
+            with self.subTest(v=bad):
+                self.assertIsNone(guard.VERSION_RE.match(bad))
+        self.assertIsNotNone(guard.VERSION_RE.match("A1_VI_Φ1_Fix_Test1"))
+
     def test_version_regex(self):
         ok = ["A1_VI_Φ1_Test1", "A1_II_Φ15_Test1", "A1_V_Φ9_Fix_Fix_Test12"]
         bad = ["A1_VI_Φ1", "A1_VI_Φ1_Test", "T1", "A1_VI_Φ1_CN_Test1"]
@@ -192,6 +206,84 @@ class TestHtmlSkeletonCheck(unittest.TestCase):
         self.assertTrue(any("<head> 起始标签" in p for p in problems), problems)
 
 
+class TestGeneratorNewlineTolerance(unittest.TestCase):
+    """生成器必须容忍正式版是 CRLF 的（Windows 编辑器常见）。
+
+    回归点：锚点写的是「版本代号：…LF」，正式版若被存成 CRLF，
+    生成器会报「锚点未唯一命中 0 次」——错误信息完全误导真因。
+    """
+
+    def test_crlf_base_produces_same_output_as_lf(self):
+        import tempfile
+        spec = dict(builder.TARGETS[1])   # writer
+        base = spec["base_path"]
+        lf = base.read_bytes()
+        crlf = (
+            lf.replace(bytes([13, 10]), bytes([10]))
+            .replace(bytes([10]), bytes([13, 10]))
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_base = pathlib.Path(tmp) / base.name
+            tmp_base.write_bytes(crlf)
+            spec_crlf = dict(spec, base_path=tmp_base)
+            try:
+                _, data_crlf = builder.build_one(spec_crlf)
+            except builder.BuildError as e:
+                self.fail(f"CRLF 正式版导致生成失败：{e}")
+        # LF 基线正常生成
+        _, data_lf = builder.build_one(spec)
+        # baseSha 注释会因源文件字节不同而不同，比对时剔除那一行
+        def strip_sha(b):
+            nl = bytes([10])
+            return nl.join(
+                ln for ln in b.split(nl) if b"baseSha=" not in ln
+            )
+        self.assertEqual(strip_sha(data_crlf), strip_sha(data_lf),
+                         "CRLF 与 LF 的正式版应产出一致（除 baseSha）的测试版")
+
+
+class TestNavPagesSkeleton(unittest.TestCase):
+    """全部导航页的 HTML 骨架必须闭合。
+
+    回归点：骨架检查原先只覆盖 projects/*/test/ 下的页面，
+    submerge-pro 落地页与 Φ10 目录页以 </body> 结尾、漏了 </html> 却长期
+    无人发现（浏览器容错掩盖了问题）。
+    """
+
+    def test_all_nav_pages_have_closing_html(self):
+        broken = []
+        for p in pathlib.Path(ROOT).rglob("index.html"):
+            rel = p.relative_to(ROOT)
+            if ".git" in rel.parts:
+                continue
+            text = p.read_text(encoding="utf-8", errors="replace")
+            if "</html>" not in text:
+                broken.append(rel.as_posix())
+        self.assertEqual(broken, [], f"缺 </html> 的页面：{broken}")
+
+
+class TestSelftestCountsMatchScripts(unittest.TestCase):
+    """发布说明里的自检项数必须与自检脚本里实际的 check(...) 数量一致。
+
+    回归点：`SELFTEST_COUNTS` 是手写常量，与脚本各改各的；项数写错时
+    用户看到「内置 17 项自检」而实际只有 15 项，无从发现。
+    """
+
+    def _count_checks(self, path: pathlib.Path) -> int:
+        return len(re.findall(r"check\('", path.read_text(encoding="utf-8")))
+
+    def test_each_project_count_matches_its_script(self):
+        for t in builder.TARGETS:
+            with self.subTest(project=t["project"]):
+                script = SCRIPTS / t["selftest"]
+                actual = self._count_checks(script)
+                declared = notes.SELFTEST_COUNTS[t["project"]]
+                self.assertEqual(
+                    actual, declared,
+                    f"{t['selftest']} 实际 {actual} 项，SELFTEST_COUNTS 写的是 {declared}",
+                )
+
+
 class TestSelftestCounts(unittest.TestCase):
     """发布说明里的自检项数按项目取值，不再是写死的 17。"""
 
@@ -208,6 +300,67 @@ class TestSelftestCounts(unittest.TestCase):
     def test_known_project_returns_its_own_count(self):
         self.assertEqual(notes.selftest_count("submerge-pro"), 14)
         self.assertEqual(notes.selftest_count("devkit"), 17)
+
+
+
+class TestLatestTarget(unittest.TestCase):
+    """行为测试的默认目标必须自动跟随最新主线，不能写死版本号。
+
+    回归点：此前四个脚本都写死具体版本文件。主线一升级，devkit 会直接
+    报「找不到目标文件」，persona 的三套测试则继续测旧版本而仍然全绿
+    ——后者更危险，它绿的已经不是线上那份代码。
+    """
+
+    def setUp(self):
+        import latest_target as m
+        self.m = m
+
+    def test_roman_ordering_not_lexicographic(self):
+        """A1_VI_Φ1 必须排在 A1_V_Φ11 之后（VI > V，而不是字典序）。"""
+        self.assertGreater(
+            self.m._trunk_sort_key("A1_VI_Φ1"),
+            self.m._trunk_sort_key("A1_V_Φ11"),
+        )
+
+    def test_phi_numbering_within_same_roman(self):
+        self.assertGreater(
+            self.m._trunk_sort_key("A1_II_Φ15"),
+            self.m._trunk_sort_key("A1_II_Φ9"),
+        )
+
+    def test_archive_excluded_from_trunks(self):
+        trunks = self.m.list_trunks("devkit")
+        self.assertTrue(trunks, "devkit 应有正式主干")
+        self.assertFalse(
+            [t for t in trunks if t.endswith("_fix-archive")],
+            "归档目录不得出现在主干列表里",
+        )
+
+    def test_current_projects_resolve_to_existing_files(self):
+        """五个项目都必须能定位到一个真实存在的默认款文件。"""
+        for project in ("devkit", "writer", "persona", "dircleaner", "submerge-pro"):
+            with self.subTest(project=project):
+                path = self.m.default_product(project)
+                self.assertIsNotNone(path, f"{project} 未定位到目标文件")
+                self.assertTrue(path.exists(), path)
+
+    def test_prefers_default_skin_over_variants(self):
+        """有多个皮肤变体时，必须选不带后缀的默认款。"""
+        for project in ("writer", "persona", "submerge-pro"):
+            with self.subTest(project=project):
+                path = self.m.default_product(project)
+                trunk = self.m.latest_trunk(project)
+                stem = path.stem.removeprefix("deepseek_")
+                self.assertIn(stem, (trunk, f"{trunk}_CN"))
+
+    def test_resolve_prefers_env_override(self):
+        got = self.m.resolve("devkit", "some/override.html")
+        # Windows 上 Path 会把 / 规范成 \，按路径语义比较而不是按字符串
+        self.assertEqual(pathlib.PurePath(got), pathlib.PurePath("some/override.html"))
+
+    def test_missing_project_returns_none(self):
+        self.assertIsNone(self.m.latest_trunk("no-such-project"))
+        self.assertIsNone(self.m.default_product("no-such-project"))
 
 
 if __name__ == "__main__":

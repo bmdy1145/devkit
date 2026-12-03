@@ -36,6 +36,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -64,6 +65,7 @@ TITLE_RE = re.compile(r"<title>(.*?)</title>", re.I | re.S)
 
 VIRTUAL_TIME_BUDGET = "6000"
 WAIT_FOR_OUTPUT_SECONDS = 30
+MAX_WORKERS = 4   # 同时跑的 Chrome 数量；再大容易抢 CPU / 共享内存
 SUBPROCESS_TIMEOUT_SECONDS = 120
 MAX_ATTEMPTS = 2
 
@@ -108,6 +110,9 @@ def run_one(browser: str, path: Path, rel: str) -> None:
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         dom_file = Path(tmp) / "dom.html"
         err_file = Path(tmp) / "err.txt"
+        # 每个实例必须用独立的 user-data-dir：并发跑 4 个 Chrome 时若共享
+        # 默认 profile，SingletonLock 会让后启动的实例失败或挂住（偶发红）。
+        profile_dir = Path(tmp) / "chrome-profile"
         with open(dom_file, "w", encoding="utf-8") as df, open(
             err_file, "w", encoding="utf-8"
         ) as ef:
@@ -117,6 +122,7 @@ def run_one(browser: str, path: Path, rel: str) -> None:
                     "--headless=new",
                     "--disable-gpu",
                     "--no-sandbox",
+                    "--user-data-dir=" + str(profile_dir),
                     # CI 容器 /dev/shm 默认仅 64MB，大页面下 Chrome 会卡住
                     "--disable-dev-shm-usage",
                     "--virtual-time-budget=" + VIRTUAL_TIME_BUDGET,
@@ -214,14 +220,16 @@ def main() -> int:
         print("[问题] 没有找到任何可测的 HTML 文件。")
         return 1
 
-    print(f"使用浏览器：{browser}")
-    for path in files:
+    print(f"使用浏览器：{browser}（并发 {MAX_WORKERS}）")
+
+    def run_file(path: Path) -> tuple[Path, int]:
+        """返回 (path, timeouts)；timeouts 为本文件重试次数。"""
         rel = path.relative_to(ROOT).as_posix()
         timeouts = 0
         for attempt in range(1, MAX_ATTEMPTS + 1):
             try:
                 run_one(browser, path, rel)
-                break
+                return path, timeouts
             except subprocess.TimeoutExpired:
                 timeouts = attempt
                 if attempt < MAX_ATTEMPTS:
@@ -232,11 +240,21 @@ def main() -> int:
                     f"{rel}：打开超时（连续 {MAX_ATTEMPTS} 次超过 "
                     f"{SUBPROCESS_TIMEOUT_SECONDS} 秒）"
                 )
-                break
-        if timeouts and timeouts < MAX_ATTEMPTS:
-            warnings.append(
-                f"{rel}：第 {timeouts} 次打开超时、重跑通过（偶发，未计入失败）"
-            )
+                return path, timeouts
+        return path, timeouts
+
+    # 单个页面约 1.5-2.8 秒，几乎全耗在 Chrome 冷启动；串行跑 186 个要
+    # 8-9 分钟。用有上限的线程池并发，4 个 Chrome 进程能把总耗时压到
+    # 约四分之一，又不至于抢光 CPU / 共享内存。
+    with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
+        futures = {pool.submit(run_file, path): path for path in files}
+        for future in as_completed(futures):
+            _, timeouts = future.result()   # run_file 内部已把问题写进 problems
+            if timeouts and timeouts < MAX_ATTEMPTS:
+                warnings.append(
+                    f"{futures[future].relative_to(ROOT).as_posix()}："
+                    f"第 {timeouts} 次打开超时、重跑通过（偶发，未计入失败）"
+                )
 
     for p in problems:
         print(f"[问题] {p}")
