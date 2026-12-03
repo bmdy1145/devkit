@@ -82,7 +82,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 | `python .github/scripts/build_test_version.py --check` | 测试版副本是否与正式版同步（漂移检测） |
 | `python .github/scripts/test_selftest_runner.py` | 无头 Chrome 里实跑五个测试版的内置自检（需 `CHROME_BIN`） |
 
-- 跑单元测试：`python -m unittest discover -s .github/scripts -p 'test_*.py'`。该模式命中 `test_*.py` 前缀的三个文件（`test_release_planning.py`、`test_devkit_logic_helpers.py`、`test_test_version_system.py`）；其余 `*_test.py` 是独立脚本而非 unittest 用例，需逐个 `python .github/scripts/<名字>.py` 执行。
+- 跑单元测试：`python -m unittest discover -s .github/scripts -p 'test_*.py'`。该模式命中 `test_*.py` 前缀的四个文件（`test_release_planning.py`、`test_devkit_logic_helpers.py`、`test_test_version_system.py`、`test_label_pr.py`）；其余 `*_test.py` 是独立脚本而非 unittest 用例，需逐个 `python .github/scripts/<名字>.py` 执行。
 - 需要浏览器的脚本（`smoke_test` / `devkit_logic_test` / `snapshot_other_test` / `share_image_test` / `start_prompt_test`）：Chrome 不在 PATH 时设 `CHROME_BIN`（Git Bash 下用 Windows 风格路径 `C:/Program Files/Google/Chrome/Application/chrome.exe`；`/c/...` 形式在部分脚本里传不到浏览器）；`version_guard.py` 另需 `node`（v26 已装）。
 - 这些检查在 CI 上**只报告、不拦截**（`repo-checks.yml`、`version-guard.yml`）。
 - Git Bash 会把 `rev:path` 里的 `/` 当路径转换，含这种参数的 git 命令前先 `export MSYS_NO_PATHCONV=1`。

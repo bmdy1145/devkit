@@ -51,11 +51,17 @@ RULES: list[tuple[str, str]] = [
     ("docs/", "area:docs"),
     ("README.md", "area:docs"),
     ("README.en.md", "area:docs"),
+    ("MAINTENANCE.md", "area:docs"),
     ("CLAUDE.md", "area:docs"),
     ("SECURITY.md", "area:docs"),
     ("SECURITY.en.md", "area:docs"),
     ("LICENSE", "area:docs"),
 ]
+
+# PR #102 的教训：那次 PR 同时新增了 MAINTENANCE.md（docs）和 44 处脚本/工作流
+# 修复（ci），自动标签只反映前者，正文又停留在「只做只读审计」的旧描述，结果
+# 合并后的 PR 看起来「只有 Docs」。标签按路径逐条累加，多桶改动本应同时打多个
+# 标签；这里保证 MAINTENANCE.md 至少归入 area:docs，而不是落进兜底的 area:other。
 
 LABEL_META = {
     "area:devkit": ("1f77b4", "DevKit 交付物"),
@@ -71,6 +77,22 @@ LABEL_META = {
 }
 
 FALLBACK_LABEL = "area:other"
+
+
+def labels_for(paths: list[str]) -> list[str]:
+    """根据改动路径算出标签集合，按路径出现顺序去重。
+
+    抽成独立函数便于单测：规则表是唯一的事实来源，分类错了要能在提交前
+    用 `python -m unittest` 抓到，而不是等 PR 合并后才发现。
+    """
+    labels: list[str] = []
+    for path in paths:
+        for prefix, label in RULES:
+            if path == prefix or path.startswith(prefix):
+                if label not in labels:
+                    labels.append(label)
+                break
+    return labels or [FALLBACK_LABEL]
 
 
 def api(method: str, url: str, token: str, payload: dict | None = None):
@@ -141,16 +163,7 @@ def main() -> int:
         print("该 PR 没有改动文件，跳过。")
         return 0
 
-    labels: list[str] = []
-    for path in paths:
-        for prefix, label in RULES:
-            if path == prefix or path.startswith(prefix):
-                if label not in labels:
-                    labels.append(label)
-                break
-
-    if not labels:
-        labels.append(FALLBACK_LABEL)
+    labels = labels_for(paths)
 
     for label in labels:
         ensure_label(repo, token, label)

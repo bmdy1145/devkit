@@ -6,11 +6,15 @@
 > **每次改动都必须同步更新本文件**：改动本身、由此产生的新问题、已解决问题的状态。
 > 具体约定见下方「维护约定」。
 
-- 最近更新：2026-11-29
-- 记录时所在分支：`docs/maintenance-log`（本地继续修复中），基于 `main@d0a66d5`
+- 最近更新：2026-12-04
+- 记录时所在分支：`fix/pr102-followup`，基于 `main@6391979`
 - PR #101（测试版体系扩到五个项目 + 自检加固）已于 2026-11-29 合并为 `d0a66d5`
-- 本文件随 `docs/maintenance-log` 分支提交，是新加入 `main` 的文件
-- 同步改动：`CLAUDE.md` 的「仓库形态」新增「开工前先读本文件」的指引（内外两份已同步）
+- PR #102（本文件 + 44 处审计修复）已于 2026-12-03 合并为 `6391979`
+- 同步改动：`CLAUDE.md` 的「仓库形态」新增「开工前先读本文件」的指引（内外两份已同步）；单测文件清单补 `test_label_pr.py`
+
+> **PR #102 的描述与内容不符（教训）**：该 PR 最初只含审计日志，正文写着「只新增日志、不改任何产品文件」；后续 44 处修复并入了同一分支，**正文和标签都没有同步更新**。合入后从 PR 页面看像是「只有 Docs」。
+> 事实是合并提交 `6391979` 相对 `d0a66d5` 改了 33 个文件、+1293/−97（`git diff --stat d0a66d5 6391979` 可复核）。
+> 教训：**PR 增补内容时必须同步改标题/正文/标签**；`label_pr.py` 也已补 `MAINTENANCE.md → area:docs` 规则（原先会误归 `area:other`）。
 
 ---
 
@@ -77,25 +81,25 @@ export CHROME_BIN='C:/Program Files/Google/Chrome/Application/chrome.exe'
 python .github/scripts/link_check.py            # 相对链接
 python .github/scripts/size_guard.py            # 单文件体积（380 警告 / 520 失败）
 python .github/scripts/version_guard.py         # 版本号结构 + 四处一致 + node --check
-python .github/scripts/smoke_test.py            # 无头 Chrome 打开全部页面（约 530 秒）
+python .github/scripts/smoke_test.py            # 无头 Chrome 打开全部页面（4 路并发，约 90 秒）
 python .github/scripts/test_guard.py            # 测试版结构 + HTML 骨架 + 清单对齐
 python .github/scripts/build_test_version.py --check   # 测试版漂移
 python .github/scripts/test_selftest_runner.py  # 实跑五个测试版自检（约 16 秒）
-python -m unittest discover -s .github/scripts -p 'test_*.py'   # 89 用例
+python -m unittest discover -s .github/scripts -p 'test_*.py'   # 123 用例
 ```
 
-### 当前基线（2026-11-29 全绿）
+### 当前基线（2026-12-04 全绿）
 
 | 检查 | 结果 |
 |---|---|
-| `link_check` | 197 文件 / 616 链接 / 0 失效 |
-| `size_guard` | 120 文件 / 0 问题（最大 352 KB，余量 28 KB） |
-| `version_guard` | 0 问题 / 0 告警 / 37 信息（全是皮肤快照惯例） |
-| `smoke_test` | 186 文件 / 0 问题（**单次约 530 秒，CI 最大耗时项**） |
+| `link_check` | 198 文件 / 625 链接 / 0 失效 |
+| `size_guard` | 120 文件 / 0 问题 |
+| `version_guard` | 0 问题 / 0 告警 / 33 信息（全是皮肤快照惯例） |
+| `smoke_test` | 186 文件 / 0 问题（4 路并发约 90 秒） |
 | `test_guard` | 5 个测试版 / 0 问题 |
 | `build_test_version --check` | 无漂移 |
 | `test_selftest_runner` | 5/5 通过（17+15+15+15+14） |
-| `unittest` | 89 全过 |
+| `unittest` | 123 全过 |
 
 ### CI 现状
 
@@ -304,11 +308,22 @@ python -m unittest discover -s .github/scripts -p 'test_*.py'   # 89 用例
 | `test_selftest_runner` | 5/5 通过 |
 | 反向对照 | 单引号死链、双引号版本号、Ψ 循环层、项数篡改、严格模式、主循环容错、API 三态 —— 7 项全部符合预期 |
 
-## 五之二、已知环境问题（非代码缺陷）
+## 五之二、PR #102 合并后的跟进（2026-12-04）
+
+PR #102 已于 2026-12-03 合并为 `6391979`，合并后 `release-on-main` 正常触发，发出 3 个 Release（`dircleaner/A1_II_Φ9.2` 正式 + `test/persona/…`、`test/dircleaner/…` 两个测试版），与改动文件精确对应。合并后 main 上 13 项检查 success（`build-implementations` 的 PR/构建 job 按设计未产出结论）。
+
+| 问题 | 成因 | 本次处置 |
+|---|---|---|
+| PR #102 正文停留在「只做只读审计、不改产品文件」，与实际含 44 处修复不符；标签只有 `area:docs` | 分支后续并入大量脚本/工作流修复，但**标题、正文、标签未同步** | 重写 PR 正文如实说明改动范围、补 `area:ci` 标签、追加说明评论（不重写已合并的历史） |
+| `label_pr.py` 的 `RULES` 缺 `MAINTENANCE.md`，该文件会被误归 `area:other` | 规则表按旧文件清单维护，新增根级文档时漏登记 | 补 `MAINTENANCE.md → area:docs`；抽出 `labels_for()` 并新增 `test_label_pr.py`（12 用例）锁定分类 |
+
+**教训（流程）**：PR 在合并前若增补了与标题/正文不符的内容，**必须同步更新标题、正文与标签**。自动标签只按路径分类，既无法纠正描述，也不能替代人工复核 PR 的实际影响面。
+
+## 五之三、已知环境问题（非代码缺陷）
 
 | 项 | 现象 | 已核实 | 处置 |
 |---|---|---|---|
-| `pr-labeler.yml` 的 `startup_failure` | PR #102 的两个提交（`6dac488`、`3a3b8d8`）上，`pull_request_target` 的「PR 自动打标签」报 `startup_failure`（0 个 job）。该 workflow 文件逐字节未改动，本地 YAML 合法，`label_pr.py` 可运行；同一提交的其余 4 个 workflow 全部 success。历史上 30 次运行 28 次 success，失败仅出现于这两个提交。 | 已排查：workflow active；`main-protection` 规则集无 required_status_checks，该检查不影响合并；`pr-labeler` 不挂在 commit checks 上。 | 非本次改动引入；不影响 PR 合并（非必需检查）。若持续出现，建议在仓库 Settings → Actions 重新保存该 workflow 或联系 GitHub 支持。 |
+| `pr-labeler.yml` 的 `startup_failure` | PR #102 的三个提交（`6dac488`、`3a3b8d8`、`d702ee1`）上，`pull_request_target` 的「PR 自动打标签」报 `startup_failure`（0 个 job）。该 workflow 文件逐字节未改动，本地 YAML 合法，`label_pr.py` 可运行；同一提交的其余 4 个 workflow 全部 success。历史上 30 次运行 28 次 success，失败仅出现于这三个提交，合并后 push 事件未复现。 | 已排查：workflow active；`main-protection` 规则集无 required_status_checks，该检查不影响合并；`pr-labeler` 不挂在 commit checks 上。 | 非本次改动引入；不影响 PR 合并（非必需检查）。若持续出现，建议在仓库 Settings → Actions 重新保存该 workflow 或联系 GitHub 支持。 |
 
 ## 六、维护约定
 
