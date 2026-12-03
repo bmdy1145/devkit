@@ -324,7 +324,31 @@ PR #102 已于 2026-12-03 合并为 `6391979`，合并后 `release-on-main` 正�
 | 项 | 现象 | 已核实 | 处置 |
 |---|---|---|---|
 | `pull_request_target` 工作流 `startup_failure` | 凡是 `pull_request_target` 触发的两个工作流（「PR 自动打标签」`pr-labeler.yml`、「清理已合并分支」`cleanup-merged-branches.yml`）自 2026-12-03 12:44 起全部报 `startup_failure`（0 个 job）；同一提交上 `pull_request` / `push` 触发的 workflow 全部 success。两个 workflow 文件自 2026-11-21 / 2026-10-24 起未改动，工作流状态均为 active。 | 已排除「本次改动」「YAML 语法」「脚本可运行」：两者本地 YAML 合法、脚本可执行；`main-protection` 规则集无 required_status_checks，不影响合并。API 令牌无 `actions:write`，无法读取仓库 Actions 策略、也无法 rerun。判定为 **GitHub 平台侧/仓库 Actions 策略问题**，非代码缺陷。 | 需仓库主在网页端处理：Settings → Actions → General 检查「Fork pull request workflows」与 Workflow permissions；或在 Actions 页面把这两个 workflow 禁用再启用。若仍复现，联系 GitHub 支持。 |
-| `build-implementations` 的耗时构成 | 合并提交 `6391979` 触发的「构建多语言实现」整轮耗时约 18 分钟属正常（Rust/Go/C++/C#/Python/TypeScript × core/full × 4 项目全量编译），「上传构建产物」与「创建 Release」排在最后。 | 核对过各 step 时间戳：前 19 步全部 success，无卡死。 | 无需处理；仅提醒「自动发布」成功不代表多语言 EXE 已发布，两者是独立工作流。 |
+
+## 五之四、新发现待处理（2026-12-04）
+
+### D1（高）`build-implementations` 标签递增失效，新附件被追加上旧 Release
+
+合并提交 `6391979` 触发的「构建多语言实现」成功，但「计算标签并创建 Release」最终落到 2026-10-30 的旧标签 `implementations`：脚本把本轮 48 个新 EXE **追加进了旧 Release**（该 Release 附件数由 28 变 76），标签未递增。
+
+**根因**（`build-implementations.yml:449-460` + `:482-500`）：
+
+1. 自动递增靠 `gh release list --limit 100 --json tagName`，**该接口不返回草稿**；
+2. 2026-10-30 那次留下了同名草稿 `implementations`（0 附件，至今未删），而正式 Release 的同名 tag 也因为别的原因没出现在 `gh release list` 里 → 判定分支认为 `implementations` 是「可用的新标签」；
+3. `gh release create implementations --draft` 对已存在的 tag **静默成功**，但草稿没有挂到该 tag 上（日志显示它先返回 `untagged-…` 草稿地址）；随后 `gh release upload implementations` 会往**旧正式 Release** 追加附件；
+4. 最后 `gh release edit implementations --draft=false` 编辑的是那个 0 附件草稿，step 退出码 0，于是 CI 全绿。
+
+**后果**：`implementations` 正式 Release 现在混着 28 个 2026-10-30 的旧附件与 48 个 2026-12-03 的新附件，无法从 Release 入口判断哪些是当前产物；同时多出一个 0 附件草稿。
+
+**建议修法**（任选其一或组合）：
+
+- 递增判断改用 `gh api repos/{repo}/releases --paginate` 或 `gh release list --include-drafts`，把草稿与正式都算进去；
+- 建草稿前先查 `gh api repos/{repo}/releases/tags/$tag`，已存在则直接换 `implementations.$next`，不要依赖 `create` 是否报错；
+- `gh release upload` 前校验目标 Release 的 `draft == true`，否则中止。
+
+**顺带**：`implementations` 的 0 附件草稿需人工删除；旧 Release 里混入的 48 个新附件是否清理，需按发布语义决定。
+
+
 
 ## 六、维护约定
 
