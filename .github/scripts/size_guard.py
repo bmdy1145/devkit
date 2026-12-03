@@ -55,10 +55,25 @@ FAIL_KB = 520
 problems: list[str] = []
 warnings: list[str] = []
 
-# SubMerge Pro Φ11 的 10 个版本共用同一份组件 CSS、同一份功能脚本与同一份
-# 拖拽辅助脚本，差异只在 body.skin-* 令牌块、字体链接与九合一专用切换脚本。
-# 体积检查无法发现「只改了其中一份」这类漂移，故在此按目录做哈希一致性校验。
-PHI11_DIR = ROOT / "projects" / "submerge-pro" / "code" / "A1_II_Φ11"
+# SubMerge Pro 最新主干的 10 个版本共用同一份组件 CSS、同一份功能脚本与
+# 同一份拖拽辅助脚本，差异只在 body.skin-* 令牌块、字体链接与九合一专用
+# 切换脚本。体积检查无法发现「只改了其中一份」这类漂移，故在此按目录做
+# 哈希一致性校验。
+#
+# 目录不再写死 Φ11：主线升代（如新增 Φ12）后，写死的路径会让整段校验
+# 静默指向一个不再更新的旧目录。改为复用 latest_target 运行期定位。
+def _resolve_phi_dir() -> Path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import latest_target  # noqa: E402
+    trunk = latest_target.latest_trunk("submerge-pro")
+    if trunk:
+        d = ROOT / "projects" / "submerge-pro" / "code" / trunk
+        if d.is_dir():
+            return d
+    return ROOT / "projects" / "submerge-pro" / "code" / "A1_II_Φ11"
+
+
+PHI11_DIR = _resolve_phi_dir()
 # 生成器在每套主题块前后写入稳定标记，避免校验依赖注释文字或缩进格式。
 # START 标记是注释的开头（后面还有说明行），END 标记是独立注释。
 THEME_BLOCK_RE = re.compile(
@@ -96,16 +111,28 @@ def check_phi11_sources() -> None:
     files = sorted(PHI11_DIR.glob("deepseek_*.html"))
     if not files:
         return
-    mother = (
-        ROOT / "projects" / "submerge-pro" / "code" / "A1_II_Φ10"
-        / "deepseek_html_20261006_d1ca99_Fix.html"
+    # 母本此前写死成 Φ10 里某个具名文件；该文件一旦改名或归档调整，整段
+    # 一致性校验就会因 FileNotFoundError 直接中断（脚本崩溃而非报问题）。
+    # 改为按 glob 找同代母本；找不到时降级为「同批多数票」，并明确告警。
+    mother_candidates = sorted(
+        (ROOT / "projects" / "submerge-pro" / "code" / "A1_II_Φ10").glob(
+            "deepseek_html_*_Fix.html"
+        )
     )
-    mother_text = mother.read_text(encoding="utf-8").replace("\r\n", "\n")
-    mother_script = digest(SCRIPT_RE.search(mother_text).group(0))
-
     parts = {p: phi11_parts(p) for p in files}
     css_base, css_votes = majority([v[0] for v in parts.values()])
     drag_base, drag_votes = majority([v[2] for v in parts.values()])
+
+    mother_script = None
+    if mother_candidates:
+        mother = mother_candidates[-1]
+        mother_text = mother.read_text(encoding="utf-8").replace("\r\n", "\n")
+        mother_script = digest(SCRIPT_RE.search(mother_text).group(0))
+    if mother_script is None:
+        # 母本缺失时不能整段跳过校验（那会让 CSS / 拖拽 / 主题块的问题一起
+        # 漏报）。功能脚本改用同批多数票，其余校验照常执行。
+        mother_script, func_votes = majority([v[1] for v in parts.values()])
+        print(f"[告警] 找不到 Φ10 母本，功能脚本一致性改用同批多数票（{func_votes}/{len(files)}）。")
 
     for path, (css_hash, func_hash, drag_hash, blocks) in parts.items():
         rel = path.relative_to(ROOT).as_posix()
@@ -115,13 +142,13 @@ def check_phi11_sources() -> None:
         if css_hash != css_base:
             problems.append(f"{rel}：组件 CSS 偏离同批多数版本（{css_hash} ≠ {css_base}，{css_votes}/{len(files)} 票）")
         if func_hash != mother_script:
-            problems.append(f"{rel}：功能脚本与母本不一致（{func_hash} ≠ {mother_script}）")
+            problems.append(f"{rel}：功能脚本与基准不一致（{func_hash} ≠ {mother_script}）")
         if drag_hash != drag_base:
             problems.append(f"{rel}：拖拽辅助脚本偏离同批多数版本（{drag_hash} ≠ {drag_base}，{drag_votes}/{len(files)} 票）")
 
     print(
         f"Φ11 一致性检查：{len(files)} 个文件，组件 CSS {css_base}（{css_votes} 票），"
-        f"功能脚本 {mother_script}，拖拽脚本 {drag_base}（{drag_votes} 票）。"
+        f"功能脚本基准 {mother_script}，拖拽脚本 {drag_base}（{drag_votes} 票）。"
     )
 
 

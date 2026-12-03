@@ -86,6 +86,16 @@ def api(method: str, url: str, token: str, payload: dict | None = None):
         except json.JSONDecodeError:
             parsed = raw
         return e.code, parsed
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        # 网络层错误（代理 502、DNS、连接超时）此前会直接抛栈：调用方那层
+        # 拿不到状态码，一次抖动就能让整批发布中断并留下孤儿标签。
+        # 统一折算为「0 = 网络不可用」，由调用方按可重试处理。
+        print(f"[告警] 网络请求失败：{e}")
+        return 0, {"network_error": str(e)}
+    except json.JSONDecodeError as e:
+        # 拿到了响应但不是 JSON（代理返回的 HTML 错误页等）
+        print(f"[告警] 响应不是合法 JSON：{e}")
+        return 0, {"parse_error": str(e)}
 
 
 def code_dir(project: str) -> Path:
@@ -203,14 +213,104 @@ def next_tag(project: str, trunk: str, existing: set[str]) -> str:
     return f"{base}.{(max(nums) + 1) if nums else 1}"
 
 
-def changed_paths(repo: str, token: str, before: str, after: str) -> list[dict] | None:
-    """返回本次推送的改动文件列表；无法比较时返回 None（表示退化为全部）。"""
-    if not before or before == ZERO_SHA:
-        return None
-    status, data = api("GET", f"{API}/repos/{repo}/compare/{before}...{after}", token)
+# compare / commits 两个接口的 `files` 字段都有**硬上限 300 且不支持分页**
+# （实测：带 per_page / page 参数无效，响应里没有 rel="next"）。超过 300
+# 个文件的单次比较会被静默截断，被截掉的主干就收不到 Release。
+# 对策：compare 拿到本次的 commits 列表后，逐个 commit 取 files 再合并；
+# 单个 commit 超过 300 文件仍会截断（GitHub 无解），此时明确告警而非假装成功。
+FILES_HARD_LIMIT = 300
+
+
+def _fetch_compare(repo: str, token: str, before: str, after: str) -> dict | None:
+    status, data = api(
+        "GET", f"{API}/repos/{repo}/compare/{before}...{after}", token
+    )
     if status != 200 or not data:
         return None
-    return data.get("files", [])
+    return data
+
+
+def _files_of_commit(repo: str, token: str, sha: str) -> list[dict]:
+    status, data = api("GET", f"{API}/repos/{repo}/commits/{sha}", token)
+    if status != 200 or not data:
+        print(f"[告警] 取提交 {sha[:7]} 的文件列表失败（HTTP {status}）。")
+        return []
+    files = data.get("files", [])
+    if len(files) >= FILES_HARD_LIMIT:
+        print(
+            f"[告警] 提交 {sha[:7]} 的文件列表达到 {FILES_HARD_LIMIT} 上限，"
+            "可能被截断；该提交涉及的主干若有遗漏，请手动补发。"
+        )
+    return files
+
+
+def _files_of_commit(repo: str, token: str, sha: str) -> list[dict] | None:
+    """取单个 commit 的 files；失败返回 None（区别于「成功但为空列表」）。"""
+    status, data = api("GET", f"{API}/repos/{repo}/commits/{sha}", token)
+    if status != 200 or not data:
+        print(f"[告警] 取提交 {sha[:7]} 的文件列表失败（HTTP {status}）。")
+        return None
+    files = data.get("files", [])
+    if len(files) >= FILES_HARD_LIMIT:
+        print(
+            f"[告警] 提交 {sha[:7]} 的文件列表达到 {FILES_HARD_LIMIT} 上限，"
+            "可能被截断；该提交涉及的主干若有遗漏，请手动补发。"
+        )
+    return files
+
+
+def changed_paths(repo: str, token: str, before: str, after: str) -> list[dict] | None:
+    """返回本次推送的改动文件列表；无法可靠取得时返回 None。
+
+    **优先使用 compare 的 files**：它是两次提交之间的「净 diff」，天然做了
+    增删抵消——同一文件在中间提交里加过又删掉，净 diff 里就不会出现，
+    不会误判「该主干有变化」而多发一个不可撤回的 Release。
+
+    compare 的 files 有 300 硬上限且不分页，只有触顶时才退到「逐 commit
+    取 files」：但 commit 级的简单并集**不做增删抵消**，可能把「加了又删」
+    的文件误判为改动。因此 commit 路径会额外做一次抵消（见下），且任一
+    commit 拉取失败都视为整次失败，避免静默漏发。
+    """
+    if not before or before == ZERO_SHA:
+        return None
+    compare = _fetch_compare(repo, token, before, after)
+    if compare is None:
+        return None
+
+    net_files = compare.get("files", [])
+    if len(net_files) < FILES_HARD_LIMIT:
+        # 未触顶：净 diff 完整且语义正确，直接用。
+        return net_files
+
+    # 触顶：退到逐 commit，按最终状态抵消。compare 的 commits 列表上限 250，
+    # 超过会静默缺块，因此先比对 total_commits。
+    commits = compare.get("commits", [])
+    total = compare.get("total_commits")
+    if isinstance(total, int) and total > len(commits):
+        print(
+            f"[告警] compare 只返回了 {len(commits)}/{total} 个提交，"
+            "逐 commit 取证不完整；为避免误发/漏发，本次不自动发布。"
+        )
+        return None
+
+    # 用「每个文件最后一次出现时的状态」作为净效果。
+    last: dict[str, dict] = {}
+    for c in commits:
+        sha = c.get("sha", "")
+        if not sha:
+            continue
+        files = _files_of_commit(repo, token, sha)
+        if files is None:
+            print(f"[告警] 提交 {sha[:7]} 取证失败，本次不自动发布（避免漏发）。")
+            return None
+        for f in files:
+            name = f.get("filename", "")
+            if name:
+                last[name] = f
+
+    # 抵消：最后一次状态是 removed，说明最终树里没有这个文件——不算改动。
+    return [f for f in last.values() if f.get("status") != "removed"]
+
 
 
 def scan_changes(files: list[dict], bucket: str = "code") -> dict[str, dict]:
@@ -226,10 +326,21 @@ def scan_changes(files: list[dict], bucket: str = "code") -> dict[str, dict]:
     """
     result: dict[str, dict] = {}
     for f in files:
-        # 跳过纯重命名：整棵 code/ 搬进项目层的那次提交，每个文件都只是换了
-        # 路径，若按路径首段判定会被认成所有主干都改了，一次发出多个 Release。
+        # 纯重命名默认跳过：整棵 code/ 搬进项目层的那次提交，每个文件都只是
+        # 换了路径，若按路径首段判定会被认成所有主干都改了，一次发出多个
+        # Release。但「同一主干内改了产物文件名」是真实改动（例如
+        # deepseek_A1_V_Φ9_CN.html → deepseek_A1_V_Φ9_Fix_CN.html），
+        # 这种情况不能漏发：比对前后路径的「项目/桶/主干」是否一致。
         if f.get("status") == "renamed":
-            continue
+            prev = f.get("previous_filename", "")
+            if not prev:
+                continue
+            prev_parts = prev.split("/")
+            cur_parts = f.get("filename", "").split("/")
+            if prev_parts[:4] == cur_parts[:4]:
+                pass          # 同一主干内改名：当作真实改动继续往下走
+            else:
+                continue      # 跨主干/跨目录搬迁：跳过
         parts = f.get("filename", "").split("/")
         # 路径形态：projects/<项目>/<bucket>/[<目录>/]<文件>
         if len(parts) < 4 or parts[0] != "projects" or parts[2] != bucket:
@@ -306,14 +417,32 @@ def upload_asset(repo: str, token: str, release_id: int, path: Path) -> bool:
     except urllib.error.HTTPError as e:
         print(f"[告警] 上传 {path.name} 失败：HTTP {e.code}")
         return False
+    except (urllib.error.URLError, OSError, TimeoutError) as e:
+        # 网络层异常此前会直接抛出：调用方在 create_tag 之后崩溃，留下草稿
+        # 与孤儿标签。这里折算成 False，让上层走正常的「附件不足 → 回滚」。
+        print(f"[告警] 上传 {path.name} 网络错误：{e}")
+        return False
 
 
-def _has_release_for_tag(repo: str, token: str, tag: str) -> bool:
-    """该标签名下是否已经有 Release 存在（用于避免误删别人的标签）。"""
+def _has_release_for_tag(repo: str, token: str, tag: str) -> bool | None:
+    """该标签名下是否已经有 Release 存在（用于避免误删别人的标签）。
+
+    返回 True / False / None：
+      · True  —— 确认存在
+      · False —— 确认不存在（404）
+      · None  —— 查询失败（网络错误、5xx、限流）。**调用方必须当作「可能
+                 存在」处理**：此前把任何非 200 都当成 False，一次 5xx 就会
+                 走到删标签分支，可能删掉别人的 Release 标签。
+    """
     status, _ = api(
         "GET", f"{API}/repos/{repo}/releases/tags/{urllib.parse.quote(tag)}", token
     )
-    return status == 200
+    if status == 200:
+        return True
+    if status == 404:
+        return False
+    print(f"[告警] 查询标签 {tag} 的 Release 失败（HTTP {status}），按「可能存在」处理，不删标签。")
+    return None
 
 
 def _is_burned_payload(data) -> bool:
@@ -465,7 +594,7 @@ def _release_one(
         burned = _is_burned_payload(release)
         # 只有确认这个名字是我们刚建的、且没有别的 Release 挂在上面时，才删标签。
         # 否则「该名字已有 Release」的 422 会把别人的标签删掉。
-        if not _has_release_for_tag(repo, token, tag):
+        if _has_release_for_tag(repo, token, tag) is False:
             api("DELETE", f"{API}/repos/{repo}/git/refs/tags/{urllib.parse.quote(tag)}", token)
         if burned:
             # 建草稿这一步就被判「名字不可用」，与发布时被拒是同一回事
@@ -644,6 +773,13 @@ def main() -> int:
             return 1
     else:
         files = changed_paths(repo, token, before, after)
+        # before 非空却拿不到改动列表，说明「本该能比较但失败了」（compare
+        # 5xx、限流、网络中断）。此时若照旧返回 0，会显示「无需发布」的绿色，
+        # 让人误以为本次没有改动。明确报错退出，提醒排查后手动补发。
+        if files is None and before and before != ZERO_SHA:
+            print("[问题] 无法获取本次推送的改动文件（compare 接口失败或网络异常），为安全起见本次不发布。")
+            print("       请检查网络/限流后，用 workflow_dispatch 手动补发受影响的主干。")
+            return 1
         # 两个桶都由「改了哪些目录」决定，与推送来自哪个分支无关：
         #   · projects/<项目>/code/   → 正式版
         #   · projects/<项目>/test/   → 测试版
@@ -667,7 +803,13 @@ def main() -> int:
         if not target_dir.is_dir():
             print(f"[告警] projects/{project}/{bucket}/{trunk} 不存在，跳过。")
             continue
-        if not release_trunk(repo, token, project, trunk, after, mode, forced_tag):
+        try:
+            if not release_trunk(repo, token, project, trunk, after, mode, forced_tag):
+                ok = False
+        except Exception as e:  # noqa: BLE001 —— 一个目标出错不能拖垮其余目标
+            # 此前这里没有 try：任意一个目标抛异常（例如网络在 create_tag
+            # 之后断开），整批发布立即中止，后面的目标一个都不会发。
+            print(f"[问题] {project}/{trunk} 发布时抛出异常：{type(e).__name__}: {e}")
             ok = False
 
     print()

@@ -639,6 +639,114 @@ class TestTestBucket(unittest.TestCase):
         self.assertIn("归档", reason)
 
 
+class TestChangedPathsNetSemantics(unittest.TestCase):
+    """changed_paths 必须返回「净改动」，且取证失败不能静默。
+
+    回归点：
+      · 同一文件在某提交里新增、后续提交里删除，净 diff 里不该出现
+        （否则会给没变化的主干多发一个不可撤回的 Release）。
+      · 逐 commit 取证失败若返回空列表，main 会绿色退出并漏发。
+    """
+
+    def _mock_api(self, compare, commit_files):
+        from unittest import mock
+        def fake(method, url, token, payload=None):
+            if "/compare/" in url:
+                return 200, compare
+            for sha, files in commit_files.items():
+                if f"/commits/{sha}" in url:
+                    if files is None:
+                        return 0, {"network_error": "x"}
+                    return 200, {"files": files}
+            return 200, {}
+        return mock.patch.object(ar, "api", side_effect=fake)
+
+    def test_added_then_removed_cancels_out(self):
+        big = [{"filename": f"f{i}.html", "status": "added"} for i in range(300)]
+        with self._mock_api(
+            {"commits": [{"sha": "a"}, {"sha": "b"}], "files": big},
+            {"a": [{"filename": "projects/writer/code/A1_I_Φ6/x.html", "status": "added"}],
+             "b": [{"filename": "projects/writer/code/A1_I_Φ6/x.html", "status": "removed"}]},
+        ):
+            files = ar.changed_paths("r", "t", "b1", "a2")
+        names = [f["filename"] for f in (files or [])]
+        self.assertNotIn("projects/writer/code/A1_I_Φ6/x.html", names)
+
+    def test_small_diff_uses_compare_net_files(self):
+        small = [{"filename": "projects/writer/code/A1_I_Φ6/y.html", "status": "modified"}]
+        with self._mock_api({"commits": [{"sha": "a"}, {"sha": "b"}], "files": small}, {}):
+            files = ar.changed_paths("r", "t", "b1", "a2")
+        self.assertEqual([f["filename"] for f in files], ["projects/writer/code/A1_I_Φ6/y.html"])
+
+    def test_commit_fetch_failure_returns_none(self):
+        big = [{"filename": f"f{i}.html", "status": "added"} for i in range(300)]
+        with self._mock_api(
+            {"commits": [{"sha": "a"}, {"sha": "b"}], "files": big},
+            {"a": [{"filename": "z.html", "status": "modified"}], "b": None},
+        ):
+            self.assertIsNone(ar.changed_paths("r", "t", "b1", "a2"))
+
+    def test_truncated_commits_returns_none(self):
+        big = [{"filename": f"f{i}.html", "status": "added"} for i in range(300)]
+        with self._mock_api({"commits": [{"sha": "a"}], "files": big, "total_commits": 250}, {}):
+            self.assertIsNone(ar.changed_paths("r", "t", "b1", "a2"))
+
+
+class TestApiErrorHandling(unittest.TestCase):
+    """api() 必须把网络层错误折算成「0 + 说明」，而不是抛栈。
+
+    回归点：此前只捕 HTTPError，URLError / 超时 / 非 JSON 响应会让调用方
+    在 create_tag 之后崩溃，留下草稿与孤儿标签。
+    """
+
+    def _call_with(self, side_effect):
+        with mock.patch.object(ar.urllib.request, "urlopen", side_effect=side_effect):
+            return ar.api("GET", "https://example.invalid/x", "t")
+
+    def test_urlerror_becomes_status_zero(self):
+        status, data = self._call_with(ar.urllib.error.URLError("proxy 502"))
+        self.assertEqual(status, 0)
+        self.assertIn("network_error", data)
+
+    def test_timeout_becomes_status_zero(self):
+        status, data = self._call_with(TimeoutError("timed out"))
+        self.assertEqual(status, 0)
+        self.assertIn("network_error", data)
+
+    def test_http_error_still_returns_status(self):
+        err = ar.urllib.error.HTTPError(
+            "https://example.invalid/x", 404, "Not Found", {}, None
+        )
+        err.read = lambda: b'{"message":"Not Found"}'
+        status, data = self._call_with(err)
+        self.assertEqual(status, 404)
+        self.assertEqual(data["message"], "Not Found")
+
+
+class TestHasReleaseForTag(unittest.TestCase):
+    """_has_release_for_tag 必须是三态：True / False / None。
+
+    回归点：此前 `status == 200`，任何非 200（含 5xx、网络错误）都被当成
+    「没有 Release」，随后走上删标签分支，可能删掉别人的标签。
+    """
+
+    def _call(self, status):
+        with mock.patch.object(ar, "api", return_value=(status, {})):
+            return ar._has_release_for_tag("r", "t", "tag")
+
+    def test_200_is_true(self):
+        self.assertIs(self._call(200), True)
+
+    def test_404_is_false(self):
+        self.assertIs(self._call(404), False)
+
+    def test_500_is_none(self):
+        self.assertIsNone(self._call(500))
+
+    def test_network_failure_is_none(self):
+        self.assertIsNone(self._call(0))
+
+
 class TestMainLoopTargetGuard(unittest.TestCase):
     """主循环按桶检查目标目录存在。
 

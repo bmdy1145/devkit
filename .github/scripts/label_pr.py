@@ -115,12 +115,26 @@ def main() -> int:
         print("[问题] 需要 GITHUB_REPOSITORY、GITHUB_TOKEN、PR_NUMBER 环境变量。")
         return 1
 
-    status, files = api(
-        "GET", f"{API}/repos/{repo}/pulls/{pr_number}/files?per_page=100", token
-    )
-    if status != 200 or files is None:
-        print(f"[问题] 读取 PR 改动文件失败（HTTP {status}）。")
-        return 1
+    # 分页取全：GitHub 单页最多 100 个文件。超过 100 个文件的 PR 此前
+    # 只看得到前 100 个，后面的改动拿不到对应标签。
+    files: list[dict] = []
+    page = 1
+    MAX_PAGES = 30          # 3000 文件上限，防御异常响应
+    while page <= MAX_PAGES:
+        status, chunk = api(
+            "GET",
+            f"{API}/repos/{repo}/pulls/{pr_number}/files?per_page=100&page={page}",
+            token,
+        )
+        if status != 200 or chunk is None:
+            print(f"[问题] 读取 PR 改动文件失败（HTTP {status}，第 {page} 页）。")
+            return 1
+        files.extend(chunk)
+        if len(chunk) < 100:
+            break
+        page += 1
+    else:
+        print(f"[告警] PR 文件超过 {MAX_PAGES * 100} 个，只取前 {MAX_PAGES * 100} 个。")
 
     paths = [f.get("filename", "") for f in files]
     if not paths:

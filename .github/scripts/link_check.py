@@ -27,7 +27,8 @@ ROOT = Path(__file__).resolve().parents[2]
 SCAN_SUFFIXES = {".html", ".md"}
 SKIP_DIRS = {".git", "node_modules", ".claude"}
 
-ATTR_RE = re.compile(r'(?:href|src)\s*=\s*"([^"]+)"', re.I)
+# 单双引号都匹配：只认双引号时，用单引号书写的 href/src 会被静默漏查。
+ATTRIBUTE_RE = re.compile(r"""(?:href|src)\s*=\s*(?:"([^"]*)"|'([^']*)')""", re.I)
 MD_LINK_RE = re.compile(r"\[[^\]]*\]\(([^)\s]+)")
 
 problems: list[str] = []
@@ -51,7 +52,13 @@ def is_external(target: str) -> bool:
 
 
 def collect_targets(text: str, path: Path) -> list[str]:
-    targets = ATTR_RE.findall(text)
+    # 双引号与单引号各一个分组；同一个值里允许出现另一种引号
+    # （如 href="it's.html" 不该因撇号被截断）。
+    targets: list[str] = []
+    for dq, sq in ATTRIBUTE_RE.findall(text):
+        v = dq if dq else sq
+        if v:
+            targets.append(v)
     if path.suffix == ".md":
         targets += MD_LINK_RE.findall(text)
     return targets
