@@ -510,9 +510,16 @@ jobs:
           }
           # 上传前的最后一道闸：确认刚建出来的确实是草稿且没有附件。
           # 若 tag 意外挂到了既有 Release 上，这一步能拦住「往旧 Release 追加附件」。
-          $state = @(gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/$tag" --jq '[.draft, (.assets | length)] | @tsv')
+          #
+          # 不能用 `releases/tags/$tag`：草稿在转正式前**没有 git tag**，该端点
+          # 对草稿一律 404（2026-12-04 实测踩到，闸门误拦了正常构建）。改为在
+          # 含草稿的 Release 列表里按 tag_name 精确匹配。
+          $jq = '.[] | select(.tag_name == "{0}") | [.draft, (.assets | length)] | @tsv' -f $tag
+          $state = @(gh api "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" --paginate --jq $jq)
           if ($LASTEXITCODE -ne 0 -or $state.Count -ne 1) {
-            Write-Host "::error::创建草稿后读取 $tag 状态失败（退出码 $LASTEXITCODE）。"
+            Write-Host "::error::创建草稿后核对 $tag 失败（匹配 $($state.Count) 条，退出码 $LASTEXITCODE）。"
+            # 这里刻意不自动删：匹配数异常时无法确定同名 Release 是不是我们刚建的，
+            # 贸然 `gh release delete $tag` 可能删掉既有正式 Release。孤儿草稿留待人工清理。
             exit 1
           }
           $isDraft, $assetCount = $state[0] -split "`t"

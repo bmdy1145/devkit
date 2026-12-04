@@ -6,8 +6,8 @@
 > **每次改动都必须同步更新本文件**：改动本身、由此产生的新问题、已解决问题的状态。
 > 具体约定见下方「维护约定」。
 
-- 最近更新：2026-12-04
-- 记录时所在分支：`fix/pr102-followup`，基于 `main@6391979`
+- 最近更新：2026-12-04（第 2 次）
+- 记录时所在分支：`fix/build-gate`，基于 `main@f29b2af`
 - PR #101（测试版体系扩到五个项目 + 自检加固）已于 2026-11-29 合并为 `d0a66d5`
 - PR #102（本文件 + 44 处审计修复）已于 2026-12-03 合并为 `6391979`
 - 同步改动：`CLAUDE.md` 的「仓库形态」新增「开工前先读本文件」的指引（内外两份已同步）；单测文件清单补 `test_label_pr.py`
@@ -342,11 +342,13 @@ PR #102 已于 2026-12-03 合并为 `6391979`，合并后 `release-on-main` 正�
 
 1. 占用检查改用 `gh api repos/{repo}/releases?per_page=100 --paginate`（含草稿、分页取全），并叠加 `git/matching-refs/tags/implementations`（只有 tag 没有 Release 的情况也算占用）；任一 API 失败直接中止，不再带病继续。
 2. `SUFFIX` 显式指定但标签已被占用时快速失败并提示换 suffix，不再依赖 `create` 是否报错。
-3. 建草稿后、上传前增加闸门：读 `releases/tags/$tag` 确认 `draft=true` 且附件数为 0，否则中止——即使前两步判断失效，也拦得住「往旧 Release 追加附件」。
+3. 建草稿后、上传前增加闸门：确认 `draft=true` 且附件数为 0，否则中止——即使前两步判断失效，也拦得住「往旧 Release 追加附件」。
 
-**验证**：用 mock `gh` + pwsh 实跑 5 条路径——正常递增（125 条被截断的事故现场重放 → 正确选 `implementations.7`）、SUFFIX 冲突 → 退出 1、SUFFIX 可用 → 通过、tag 挂到非草稿旧 Release → 闸门拦截退出 1、API 失败 → 退出 1。
+**闸门的二次修正（2026-12-04，线上实测）**：首版闸门读 `releases/tags/$tag`，但**草稿在转正式前没有 git tag，该端点对草稿一律 404**。合并后首次 push main 的构建因此误拦：草稿 `implementations.7` 已建出，闸门 404 退出 1，留下孤儿草稿（已手工删除）。改为在 `releases?per_page=100 --paginate`（含草稿）里按 `tag_name` 精确匹配后，三条路径 mock 实测正确：正常草稿 → 通过；tag 挂到非草稿旧 Release（draft=false, 48 附件）→ 拦截；草稿有残留附件 → 拦截。
 
-**遗留**：`implementations` 正式 Release 里混入的 48 个新附件未清理（清理与否取决于发布语义，需仓库主决定）；0 附件草稿已删除。
+**验证**：用 mock `gh` + pwsh 实跑——正常递增（125 条被截断的事故现场重放 → 正确选 `implementations.7`）、SUFFIX 冲突 → 退出 1、SUFFIX 可用 → 通过、API 失败 → 退出 1；闸门修正后另测三条（见上）。
+
+**遗留**：`implementations` 正式 Release 里混入的 48 个 2026-12-03 新附件未清理（清理与否取决于发布语义，需仓库主决定）。
 
 
 
