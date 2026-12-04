@@ -446,17 +446,39 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SUFFIX: ${{ inputs.suffix }}
         run: |
+          # 标签占用检查必须同时满足三点，缺一不可（2026-12-03 事故）：
+          #   1. 包含草稿——`gh release list` 默认不含草稿，而草稿同样占用 tag_name；
+          #   2. 不截断——当时仓库有 125 个 Release，`--limit 100` 把旧的
+          #      implementations 挤出了窗口，判定「标签空闲」，create 撞上已存在
+          #      的 Release 后不报错，48 个新 EXE 被 upload 追加进了旧 Release；
+          #   3. 兼顾 git tag——只有 tag 没有 Release 时，创建会挂到旧 tag 上。
+          $occupied = @()
+          $releaseTags = @(gh api "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" --paginate --jq '.[].tag_name')
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::error::读取 Release 列表失败（退出码 $LASTEXITCODE），中止以免误判标签可用。"
+            exit 1
+          }
+          $occupied += $releaseTags
+          $gitTags = @(gh api "repos/$env:GITHUB_REPOSITORY/git/matching-refs/tags/implementations" --jq '.[].ref' | ForEach-Object { $_ -replace '^refs/tags/','' })
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::error::读取 git tag 列表失败（退出码 $LASTEXITCODE），中止以免误判标签可用。"
+            exit 1
+          }
+          $occupied += $gitTags
+          $occupied = @($occupied | Where-Object { $_ } | Sort-Object -Unique)
+
           $tag = "implementations"
           if ($env:SUFFIX) {
             $tag = "implementations.$($env:SUFFIX)"
-          } else {
-            # 查已有标签，自动递增
-            $existing = gh release list --limit 100 --json tagName | ConvertFrom-Json | ForEach-Object { $_.tagName }
-            if ($existing -contains "implementations") {
-              $nums = $existing | Where-Object { $_ -match '^implementations\.(\d+)$' } | ForEach-Object { [int]($_ -replace '^implementations\.','') }
-              $next = if ($nums) { ($nums | Measure-Object -Maximum).Maximum + 1 } else { 1 }
-              $tag = "implementations.$next"
+            if ($occupied -contains $tag) {
+              Write-Host "::error::标签 $tag 已被占用（草稿 / 正式 Release / git tag 均算），请换一个 suffix。"
+              exit 1
             }
+          } elseif ($occupied -contains "implementations") {
+            # 自动递增：取所有 implementations.N 的最大编号 +1
+            $nums = $occupied | Where-Object { $_ -match '^implementations\.(\d+)$' } | ForEach-Object { [int]($_ -replace '^implementations\.','') }
+            $next = if ($nums) { ($nums | Measure-Object -Maximum).Maximum + 1 } else { 1 }
+            $tag = "implementations.$next"
           }
           Write-Host "使用标签: $tag"
           $body = @"
@@ -484,6 +506,18 @@ jobs:
             # 建草稿就失败（例如 SUFFIX 撞上同名标签）：立即止住，绝不进入
             # 上传/回滚分支——否则回滚会误删既有的同名正式 Release。
             Write-Host "::error::创建草稿 $tag 失败（gh release create 退出码 $LASTEXITCODE）。"
+            exit 1
+          }
+          # 上传前的最后一道闸：确认刚建出来的确实是草稿且没有附件。
+          # 若 tag 意外挂到了既有 Release 上，这一步能拦住「往旧 Release 追加附件」。
+          $state = @(gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/$tag" --jq '[.draft, (.assets | length)] | @tsv')
+          if ($LASTEXITCODE -ne 0 -or $state.Count -ne 1) {
+            Write-Host "::error::创建草稿后读取 $tag 状态失败（退出码 $LASTEXITCODE）。"
+            exit 1
+          }
+          $isDraft, $assetCount = $state[0] -split "`t"
+          if ($isDraft -ne "true" -or [int]$assetCount -ne 0) {
+            Write-Host "::error::$tag 不是空草稿（draft=$isDraft，附件 $assetCount 个），中止以免污染既有 Release。"
             exit 1
           }
           $failed = @()
