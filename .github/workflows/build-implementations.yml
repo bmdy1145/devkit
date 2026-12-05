@@ -501,30 +501,34 @@ jobs:
           # 附件不可再改动，直接 `gh release create 文件` 会在上传阶段拿到
           # HTTP 422，结果是「Release 建出来了，附件 0/N」。
           # 顺序与 auto_release.py 保持一致：建草稿 → 逐个上传 → 转正式。
-          gh release create $tag --draft --title $tag --notes $body
-          if ($LASTEXITCODE -ne 0) {
+          #
+          # 用 REST 接口直接建草稿并**拿创建接口返回的对象**做核验，不再回查列表：
+          # 2026-12-05 实测，`gh release create` 后立刻按 tag 查列表（1.7 秒后）
+          # 返回空——新建草稿在列表接口里存在可见性延迟，会误判成「没建出来」。
+          # 创建接口的响应本身就是权威状态（含 id / draft / assets），原子且无延迟。
+          # 正文是多行 Markdown，写进临时文件用 -F body=@file 传，避免命令行转义问题。
+          $bodyFile = Join-Path $env:RUNNER_TEMP "impl-release-body.md"
+          [System.IO.File]::WriteAllText($bodyFile, $body, (New-Object System.Text.UTF8Encoding($false)))
+          $createOut = gh api -X POST "repos/$env:GITHUB_REPOSITORY/releases" `
+            -f "tag_name=$tag" -f "name=$tag" -F "body=@$bodyFile" -F "draft=true"
+          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($createOut)) {
             # 建草稿就失败（例如 SUFFIX 撞上同名标签）：立即止住，绝不进入
             # 上传/回滚分支——否则回滚会误删既有的同名正式 Release。
-            Write-Host "::error::创建草稿 $tag 失败（gh release create 退出码 $LASTEXITCODE）。"
+            Write-Host "::error::创建草稿 $tag 失败（gh api 退出码 $LASTEXITCODE）。"
             exit 1
           }
-          # 上传前的最后一道闸：确认刚建出来的确实是草稿且没有附件。
-          # 若 tag 意外挂到了既有 Release 上，这一步能拦住「往旧 Release 追加附件」。
-          #
-          # 不能用 `releases/tags/$tag`：草稿在转正式前**没有 git tag**，该端点
-          # 对草稿一律 404（2026-12-04 实测踩到，闸门误拦了正常构建）。改为在
-          # 含草稿的 Release 列表里按 tag_name 精确匹配。
-          $jq = '.[] | select(.tag_name == "{0}") | [.draft, (.assets | length)] | @tsv' -f $tag
-          $state = @(gh api "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" --paginate --jq $jq)
-          if ($LASTEXITCODE -ne 0 -or $state.Count -ne 1) {
-            Write-Host "::error::创建草稿后核对 $tag 失败（匹配 $($state.Count) 条，退出码 $LASTEXITCODE）。"
-            # 这里刻意不自动删：匹配数异常时无法确定同名 Release 是不是我们刚建的，
-            # 贸然 `gh release delete $tag` 可能删掉既有正式 Release。孤儿草稿留待人工清理。
+          $rel = $createOut | ConvertFrom-Json
+          $releaseId = $rel.id
+          if (-not $releaseId) {
+            Write-Host "::error::创建草稿 $tag 但未返回 Release id，无法安全继续。"
             exit 1
           }
-          $isDraft, $assetCount = $state[0] -split "`t"
-          if ($isDraft -ne "true" -or [int]$assetCount -ne 0) {
-            Write-Host "::error::$tag 不是空草稿（draft=$isDraft，附件 $assetCount 个），中止以免污染既有 Release。"
+          # 上传前的最后一道闸：创建响应里必须是草稿且附件为空。
+          # 若 tag 被解析到了既有 Release，这里能拦住「往旧 Release 追加附件」。
+          $isDraft = [bool]$rel.draft
+          $assetCount = @($rel.assets).Count
+          if (-not $isDraft -or $assetCount -ne 0) {
+            Write-Host "::error::$tag 不是空草稿（draft=$isDraft，附件 $assetCount 个，id=$releaseId），中止以免污染既有 Release。"
             exit 1
           }
           $failed = @()
@@ -534,12 +538,13 @@ jobs:
           }
           if ($failed.Count -gt 0) {
             Write-Host "::error::附件上传失败 $($failed.Count) 个：$($failed -join ', ')。已删除草稿与标签，请重跑。"
-            # 只回滚本次新建的草稿（上面 create 成功过），安全。
-            gh release delete $tag --yes --cleanup-tag
+            # 按 id 回滚本次新建的草稿，避免 `--cleanup-tag` 误删同名正式 Release 的 tag。
+            gh api -X DELETE "repos/$env:GITHUB_REPOSITORY/releases/$releaseId"
             exit 1
           }
-          gh release edit $tag --draft=false
+          # 按 id 转正：草稿转正式前没有 git tag，按 tag 操作有歧义，按 id 唯一确定目标。
+          gh api -X PATCH "repos/$env:GITHUB_REPOSITORY/releases/$releaseId" -F "draft=false" | Out-Null
           if ($LASTEXITCODE -ne 0) {
-            Write-Host "::error::转为正式发布失败（gh release edit 退出码 $LASTEXITCODE），草稿已保留，请手动检查后转为正式。"
+            Write-Host "::error::转为正式发布失败（gh api 退出码 $LASTEXITCODE），草稿已保留（id=$releaseId），请手动检查后转为正式。"
             exit 1
           }
