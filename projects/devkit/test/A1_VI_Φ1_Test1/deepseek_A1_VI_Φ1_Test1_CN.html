@@ -5008,8 +5008,15 @@ graph LR
       btn.className = 'icon-btn';
       btn.type = 'button';
       btn.setAttribute('aria-label', '运行内置自检');
-      btn.innerHTML = '<span class="material-symbols-outlined">checklist</span>'
-        + '<span class="btn-text">自检</span>';
+      // 只能用文字，不能加 <span class="material-symbols-outlined"> 图标：
+      // 产品把图标字体剪枝成只含正式版实际用到的连字（如 build/settings），
+      // checklist 不在子集里，会退化成 9 个字母被直接画出来（宽约 216px），
+      // 撑高左侧 brand 行、把「版本说明」挤歪。其余四个项目的自检按钮本来
+      // 就是纯文字，这里与之对齐，同时用 textContent 避免 innerHTML 注入面。
+      var selftestText = document.createElement('span');
+      selftestText.className = 'btn-text';
+      selftestText.textContent = '自检';
+      btn.appendChild(selftestText);
       btn.style.color = '#ff8a3d';
       btn.addEventListener('click', function (e) { e.stopPropagation(); run(); });
       themeBtn.parentNode.insertBefore(btn, themeBtn);
