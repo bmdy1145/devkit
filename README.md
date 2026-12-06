@@ -382,3 +382,5 @@ Pages 之外还有一个**下载入口**：仓库的 Releases 页（`/releases`�
 AI 开发快捷工具箱 Copyright (C) 2026-至今 北冥的鱼, DeepSeek
 
 本程序是自由软件，基于 GPLv3 发布，无任何担保。您应该已收到一份 GNU 通用公共许可证的副本。
+
+<\!-- verify pull_request_target policy 2026-12-06 -->
