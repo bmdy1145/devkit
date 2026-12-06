@@ -6,13 +6,15 @@
 > **每次改动都必须同步更新本文件**：改动本身、由此产生的新问题、已解决问题的状态。
 > 具体约定见下方「维护约定」。
 
-- 最近更新：2026-12-05（第 3 次）
-- 记录时所在分支：`fix/devkit-selftest-icon`，基于 `main@4c1cf63`
+- 最近更新：2026-12-06
+- 记录时所在分支：`docs/mark-startup-failure-resolved`，基于 `main@3bc2b22`
 - PR #101（测试版体系扩到五个项目 + 自检加固）已于 2026-11-29 合并为 `d0a66d5`
 - PR #102（本文件 + 44 处审计修复）已于 2026-12-03 合并为 `6391979`
 - PR #103（label_pr 漏标 + 补记）已于 2026-12-04 合并为 `f29b2af`
 - PR #104（build gate 草稿误判 404 回归）已于 2026-12-05 合并为 `9716042`
 - PR #105（build 用创建接口响应核验草稿）已于 2026-12-05 合并为 `4c1cf63`
+- PR #106（devkit 测试版自检图标顶栏错位）已于 2026-12-05 合并为 `3bc2b22`
+- PR #107（临时验证 pull_request_target，仅用于验证，已关闭未合并）
 - 同步改动：`CLAUDE.md` 的「仓库形态」新增「开工前先读本文件」的指引（内外两份已同步）；单测文件清单补 `test_label_pr.py`
 
 > **PR #102 的描述与内容不符（教训）**：该 PR 最初只含审计日志，正文写着「只新增日志、不改任何产品文件」；后续 44 处修复并入了同一分支，**正文和标签都没有同步更新**。合入后从 PR 页面看像是「只有 Docs」。
@@ -322,11 +324,23 @@ PR #102 已于 2026-12-03 合并为 `6391979`，合并后 `release-on-main` 正�
 
 **教训（流程）**：PR 在合并前若增补了与标题/正文不符的内容，**必须同步更新标题、正文与标签**。自动标签只按路径分类，既无法纠正描述，也不能替代人工复核 PR 的实际影响面。
 
-## 五之三、已知环境问题（非代码缺陷）
+## 五之三、`pull_request_target` 工作流 `startup_failure`（✅ 已解决，2026-12-06）
 
-| 项 | 现象 | 已核实 | 处置 |
-|---|---|---|---|
-| `pull_request_target` 工作流 `startup_failure` | 凡是 `pull_request_target` 触发的两个工作流（「PR 自动打标签」`pr-labeler.yml`、「清理已合并分支」`cleanup-merged-branches.yml`）自 2026-12-03 12:44 起全部报 `startup_failure`（0 个 job）；同一提交上 `pull_request` / `push` 触发的 workflow 全部 success。两个 workflow 文件自 2026-11-21 / 2026-10-24 起未改动，工作流状态均为 active。 | 已排除「本次改动」「YAML 语法」「脚本可运行」：两者本地 YAML 合法、脚本可执行；`main-protection` 规则集无 required_status_checks，不影响合并。API 令牌无 `actions:write`，无法读取仓库 Actions 策略、也无法 rerun。判定为 **GitHub 平台侧/仓库 Actions 策略问题**，非代码缺陷。 | 需仓库主在网页端处理：Settings → Actions → General 检查「Fork pull request workflows」与 Workflow permissions；或在 Actions 页面把这两个 workflow 禁用再启用。若仍复现，联系 GitHub 支持。 |
+**现象**：`pull_request_target` 触发的两个工作流（「PR 自动打标签」`pr-labeler.yml`、「清理已合并分支」`cleanup-merged-branches.yml`）自 2026-12-03 12:44 起全部报 `startup_failure`（0 个 job）；同一提交上 `pull_request` / `push` 触发的 workflow 全部 success。workflow 文件未改动、YAML 合法、脚本可执行。
+
+**根因**：**GitHub 对公共仓库默认禁止 `pull_request_target` 触发**。失败运行的错误注释原文：`GitHub restricts 'pull_request_target' on public repositories by default. To allow the event trigger, configure an Actions policy.`（见 https://gh.io/securely-using-pull_request_target）。这不是代码缺陷，是仓库级事件策略缺失。
+
+**修复方式（仓库设置在网页端，非代码）**：Settings → Actions → **Policies** → New policy，新建一条 Active 策略：
+
+- 名称：`Allow pull_request_target for PR automation`
+- Enforcement status：**Active**；Target workflows：**All workflows**
+- 勾选 **Restrict events**，允许事件清单中包含 `pull_request_target`（以及仓库在用的 push / pull_request / schedule 等）
+
+创建时 GitHub 会要求二次身份验证（sudo），需仓库主本人完成。
+
+**验证（2026-12-06）**：用一个最小临时 PR（#107，仅往 README 加一行注释）触发一次真实的 `pull_request_target`，其上的「PR 自动打标签」返回 **completed success**——12-03 以来首次成功。随后关闭 PR #107、删除双远端分支 `test/verify-pr-target` 与本地分支/worktree，无残留。
+
+**注意**：这条策略是**仓库级设置，不在版本库内**，换仓库或迁移需重新配置；历史失败记录（12-03～12-05）不会改写。
 
 ## 五之四、D1：`build-implementations` 标签递增失效（已修复，2026-12-04）
 
